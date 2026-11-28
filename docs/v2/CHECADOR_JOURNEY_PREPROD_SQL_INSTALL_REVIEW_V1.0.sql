@@ -1,0 +1,51 @@
+-- REVISIÓN DOCUMENTAL NO EJECUTABLE: todas las sentencias permanecen comentadas.
+-- Base de código: 85e62b76037831d64e56780a38ee11d41f1ad1a0.
+-- No es una migración ni autorización para crear cuentas, otorgar o revocar grants.
+-- El propietario reportó que la cuenta ya existe y fue bloqueada después de pruebas.
+-- No volver a crearla. Confirmar estado actual mediante el administrador autorizado.
+-- El propietario reportó SELECT sobre 26 tablas, INSERT sobre siete tablas y una
+-- prueba real de SELECT FOR UPDATE; no se verificaron grants actuales ni la relación
+-- exacta de esos resultados con cada línea de este documento durante esta conciliación.
+-- El inventario SELECT/INSERT de abajo deriva de código y sigue sujeto a revisión
+-- de SHOW GRANTS, triggers, definidores, esquema y mínimo privilegio por ruta.
+-- SELECT User, Host, account_locked FROM mysql.user WHERE User='checador_motor_preprod';
+-- La columna account_locked y capacidad de ver mysql.user dependen de MariaDB;
+-- usar SHOW CREATE USER con una cuenta autorizada, sin publicar autenticadores.
+-- LECTURA propuesta: sin privilegios sobre otros esquemas.
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_personal TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_personal_localidad_version TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_localidades TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.tb_estaciones TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_localidades_zonas_horarias TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_turnos_asignaciones TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_turnos_plantillas TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_turnos_segmentos TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_attendance_policy_versions TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_worker_workplace_coverage_versions TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_turnos_audit_log TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_permission_grants TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.tb_modulos_config TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_marcaciones_crudas TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_marcaciones_nivel2_metadata TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_dispositivo_telemetria TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_dispositivo_estacion_historial TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_dispositivo_generaciones TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT ON bd_admongas_v2_preprod.op_rh_v2_coverage_policies TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_jornadas_programadas TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_level2_window_evaluations TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_pareos_jornada TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_pareos_segmentos TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_pareos_marcaciones_asociadas TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_calculos_jornada TO 'checador_motor_preprod'@'localhost';
+-- GRANT SELECT, INSERT ON bd_admongas_v2_preprod.op_rh_v2_calculos_segmentos TO 'checador_motor_preprod'@'localhost';
+-- SELECT FOR UPDATE: el propietario reportó una prueba satisfactoria; faltan la
+-- relación exacta por tabla y la verificación de triggers y grants actuales.
+-- No añadir UPDATE ni otros privilegios sin evidencia y autorización.
+-- SHOW GRANTS FOR 'checador_motor_preprod'@'localhost';
+-- SELECT DATABASE(), CURRENT_USER(), @@hostname, @@server_id, VERSION();
+-- SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='bd_admongas_v2_preprod';
+-- SELECT ROUTINE_NAME, ROUTINE_TYPE, SECURITY_TYPE, DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='bd_admongas_v2_preprod';
+-- SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='bd_admongas_v2_preprod';
+-- Credenciales deben establecerse por canal privado aprobado; nunca pegarlas en este archivo.
+-- CREATE USER/GRANT en MariaDB implican commits implícitos. No usar este archivo
+-- como script de instalación; la cuenta ya fue reportada creada y debe revisarse.
