@@ -510,11 +510,14 @@ final class WorkplaceCoverageService
             'estado_jornada' => 'UNKNOWN',
             'reason' => 'COVERAGE_TIMEZONE_MISMATCH',
         ];
+        // Adapt the normalized contract DTO only for the internal policy.
+        $policyCoverage = $coverage;
+        $policyCoverage['schedule'] = $coverage['proposed_weekly_schedule'];
         $choice = WorkplaceCoveragePolicy::chooseEffectiveSource(
             $workerId,
             $localDate,
             $homeId,
-            [$coverage]
+            [$policyCoverage]
         );
         if (($choice['status'] ?? '') === 'UNKNOWN') return [
             'id_personal' => $workerId,
@@ -1030,7 +1033,7 @@ final class WorkplaceCoverageService
     {
         $weekday = self::weekday($date);
         $stmt = $this->db->prepare(
-            'SELECT a.id, a.id_personal, a.id_estacion, a.id_plantilla, a.tipo_asignacion,
+            'SELECT a.id, a.id_personal, a.id_estacion, a.id_plantilla, a.tipo_asignacion, a.id_cobertura_version,
                     a.dia_semana, a.valido_desde, a.valido_hasta, a.es_activo,
                     p.version AS version_plantilla
              FROM op_rh_v2_turnos_asignaciones a

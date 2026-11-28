@@ -36,15 +36,20 @@ try {
     while ($conexion->more_results() && $conexion->next_result()) { ; }
     assertTest(true, "Migración UP de tablas Level 2 ejecutada correctamente", $passCount, $failCount);
 
-    // Limpiar tablas de pruebas
-    $conexion->query("DELETE FROM op_rh_v2_level2_window_evaluations");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivo_telemetria");
-    $conexion->query("DELETE FROM op_rh_v2_marcaciones_nivel2_metadata");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivo_estacion_historial");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivo_generaciones");
-    $conexion->query("DELETE FROM op_rh_v2_marcaciones_crudas WHERE event_uuid LIKE 'ev-l2-%' OR event_uuid LIKE 'ev-legacy-%'");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivo_credenciales WHERE id_dispositivo IN (100, 101)");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivos WHERE id IN (100, 101)");
+    // Run only on a fresh disposable schema. Raw PunchEvents are immutable;
+    // never delete or reset rows to make this runner repeatable in place.
+    $fixtureState = $conexion->query("SELECT
+        (SELECT COUNT(*) FROM op_rh_v2_level2_window_evaluations) AS evaluations,
+        (SELECT COUNT(*) FROM op_rh_v2_dispositivo_telemetria) AS telemetry,
+        (SELECT COUNT(*) FROM op_rh_v2_marcaciones_nivel2_metadata) AS metadata_rows,
+        (SELECT COUNT(*) FROM op_rh_v2_dispositivo_estacion_historial) AS assignments,
+        (SELECT COUNT(*) FROM op_rh_v2_dispositivo_generaciones) AS generations,
+        (SELECT COUNT(*) FROM op_rh_v2_marcaciones_crudas) AS raw_punches,
+        (SELECT COUNT(*) FROM op_rh_v2_dispositivo_credenciales) AS credentials,
+        (SELECT COUNT(*) FROM op_rh_v2_dispositivos) AS devices")->fetch_assoc();
+    if (array_sum(array_map('intval', $fixtureState)) !== 0) {
+        throw new RuntimeException('TEST_REQUIRES_FRESH_ISOLATED_SCHEMA');
+    }
 
     $l2Service = new Level2ServerService();
     $healthyTelemetryPayload = [
@@ -64,10 +69,14 @@ try {
     $conexion->query("INSERT INTO op_rh_v2_dispositivo_credenciales (id_dispositivo, credential_key, secret_hash, valido_desde, estado, creado_at) VALUES (101, 'key-101', '$secretHash', NOW(), 'ACTIVE', NOW())");
 
     $l2Service->registrarGeneracion($conexion, 101, 'dev-uuid-101', 'gen-101-v1');
-
     // 2. Test Registro de Generaciones (AUTH2-B)
     $resGen1 = $l2Service->registrarGeneracion($conexion, 100, 'dev-uuid-100', 'gen-100-v1');
     assertTest($resGen1['success'] && $resGen1['status'] === 'REGISTERED', "Registro de generación V1 para dispositivo 100 exitoso", $passCount, $failCount);
+
+    // The read windows below are historical synthetic fixtures. Align both API
+    // registration timestamps with their fixture era instead of pretending a
+    // generation registered today was responsible for February/August.
+    $conexion->query("UPDATE op_rh_v2_dispositivo_generaciones SET registrado_at_utc = '2026-01-01 00:00:00' WHERE id_dispositivo IN (100, 101)");
 
     $resGen1Dup = $l2Service->registrarGeneracion($conexion, 100, 'dev-uuid-100', 'gen-100-v1');
     assertTest($resGen1Dup['success'] && $resGen1Dup['status'] === 'ALREADY_REGISTERED', "Registro idéntico de generación devuelve ALREADY_REGISTERED", $passCount, $failCount);
@@ -80,13 +89,13 @@ try {
     $l2Service->registrarAsignacionEstacion($conexion, 101, 1, '2026-01-01 00:00:00', '2026-12-31 23:59:59');
 
     $relEst1Feb = $l2Service->obtenerGeneracionesYDispositivosRelevantes($conexion, 1, '2026-02-01 00:00:00', '2026-02-05 00:00:00');
-    assertTest(count($relEst1Feb) === 2, "Estación 1 en febrero resuelve 2 dispositivos (100 y 101) asignados", $passCount, $failCount);
+    assertTest(count($relEst1Feb['generations'] ?? []) === 2 && ($relEst1Feb['scope_known'] ?? false) === true, "Estación 1 en febrero resuelve 2 generaciones asignadas con vigencia completa", $passCount, $failCount);
 
     // Reasignación de 100 a Estación 2 a partir de Julio
     $l2Service->registrarAsignacionEstacion($conexion, 100, 2, '2026-07-01 00:00:00', null);
 
     $relEst1Ago = $l2Service->obtenerGeneracionesYDispositivosRelevantes($conexion, 1, '2026-08-01 00:00:00', '2026-08-05 00:00:00');
-    assertTest(count($relEst1Ago) === 1 && $relEst1Ago[0]['id_dispositivo'] === 101, "Estación 1 en agosto solo tiene al dispositivo 101 tras reasignación de 100", $passCount, $failCount);
+    assertTest(count($relEst1Ago['generations'] ?? []) === 1 && $relEst1Ago['generations'][0]['id_dispositivo'] === 101 && ($relEst1Ago['scope_known'] ?? false) === true, "Estación 1 en agosto solo tiene al dispositivo 101 tras reasignación de 100", $passCount, $failCount);
 
     // 4. Test Ingesta con Secuencia Nivel 2, Gaps y Accepted-Through (AUTH2-D & AUTH2-E)
     $conexion->query("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, referencia_externa_personal, source_timestamp_raw, recibido_at_utc) VALUES 
@@ -154,10 +163,8 @@ try {
     $resRawCheck = $conexion->query("SELECT id FROM op_rh_v2_marcaciones_crudas WHERE id = $idEv5");
     assertTest($resRawCheck && $resRawCheck->num_rows === 1, "Rollback DOWN NO modificó ni eliminó registros de op_rh_v2_marcaciones_crudas", $passCount, $failCount);
 
-    // Limpieza final de datos de prueba
-    $conexion->query("DELETE FROM op_rh_v2_marcaciones_crudas WHERE event_uuid LIKE 'ev-l2-%' OR event_uuid LIKE 'ev-legacy-%'");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivo_credenciales WHERE id_dispositivo IN (100, 101)");
-    $conexion->query("DELETE FROM op_rh_v2_dispositivos WHERE id IN (100, 101)");
+    // Keep immutable raw events and their device rows in this disposable
+    // schema. Discard the complete isolated instance after the runner exits.
 
     $classBD->desconectarBD($conexion);
 

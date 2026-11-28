@@ -165,22 +165,330 @@ class Level2ServerService {
     }
 
     public function obtenerGeneracionesYDispositivosRelevantes($conexion, int $idEstacion, string $fromUtc, string $toUtc): array {
-        // Consultar dispositivos asignados a la estación en el intervalo [fromUtc, toUtc]
-        $stmt = $conexion->prepare('SELECT DISTINCT h.id_dispositivo, g.device_generation, g.estado FROM op_rh_v2_dispositivo_estacion_historial h INNER JOIN op_rh_v2_dispositivo_generaciones g ON h.id_dispositivo = g.id_dispositivo WHERE h.id_estacion = ? AND h.valido_desde_utc <= ? AND (h.valido_hasta_utc IS NULL OR h.valido_hasta_utc > ?)');
-        $stmt->bind_param('iss', $idEstacion, $toUtc, $fromUtc);
-        $stmt->execute();
-        $res = $stmt->get_result();
-
-        $relevantes = [];
-        while ($row = $res->fetch_assoc()) {
-            $relevantes[] = [
-                'id_dispositivo' => (int)$row['id_dispositivo'],
-                'device_generation' => $row['device_generation'],
-                'estado' => $row['estado']
-            ];
+        $from = $this->normalizarUtcNivel2($fromUtc);
+        $to = $this->normalizarUtcNivel2($toUtc);
+        if ($idEstacion <= 0 || $from === null || $to === null || $from > $to) {
+            throw new RuntimeException('LEVEL2_GENERATION_SCOPE_INVALID');
         }
+
+        // Assignment intervals are authoritative and half-open. Read only rows
+        // intersecting the requested closed evidence window, then inspect all
+        // assignments for those devices to detect cross-station ambiguity.
+        $assignments = $this->level2Rows($conexion,
+            'SELECT id, id_dispositivo, id_estacion, valido_desde_utc, valido_hasta_utc
+             FROM op_rh_v2_dispositivo_estacion_historial
+             WHERE id_estacion = ? AND valido_desde_utc <= ?
+               AND (valido_hasta_utc IS NULL OR valido_hasta_utc > ?)
+             ORDER BY id_dispositivo, valido_desde_utc, id',
+            'iss', [$idEstacion, $to, $from]);
+
+        $deviceIds = array_values(array_unique(array_map(static fn(array $row): int => (int)$row['id_dispositivo'], $assignments)));
+        $scopeIssues = [];
+        $generations = [];
+        $transitions = [];
+        $assignmentTransitions = [];
+        if ($deviceIds === []) {
+            return ['generation_interval_basis'=>'API_REGISTRY_OBSERVED_NOT_DEVICE_CAPTURE_BOUNDARY','generations'=>[], 'scope_issues'=>[], 'generation_transitions'=>[], 'assignment_transitions'=>[], 'scope_known'=>false];
+        }
+        foreach ($assignments as $row) {
+            if ($this->normalizarUtcNivel2((string)($row['valido_desde_utc'] ?? '')) === null
+                || ($row['valido_hasta_utc'] !== null && $this->normalizarUtcNivel2((string)$row['valido_hasta_utc']) === null)) {
+                $scopeIssues[] = ['code'=>'ASSIGNMENT_INTERVAL_INVALID','id_dispositivo'=>(int)$row['id_dispositivo'],'assignment_id'=>(int)$row['id']];
+            }
+        }
+
+        $placeholders = implode(',', array_fill(0, count($deviceIds), '?'));
+        $types = str_repeat('i', count($deviceIds)).'ss';
+        $allAssignments = $this->level2Rows($conexion,
+            'SELECT id, id_dispositivo, id_estacion, valido_desde_utc, valido_hasta_utc
+             FROM op_rh_v2_dispositivo_estacion_historial
+             WHERE id_dispositivo IN ('.$placeholders.') AND valido_desde_utc <= ?
+               AND (valido_hasta_utc IS NULL OR valido_hasta_utc > ?)
+             ORDER BY id_dispositivo, valido_desde_utc, id',
+            $types, array_merge($deviceIds, [$to, $from]));
+
+        $assignmentsByDevice = [];
+        foreach ($allAssignments as $row) {
+            $row['id'] = (int)$row['id'];
+            $row['id_dispositivo'] = (int)$row['id_dispositivo'];
+            $row['id_estacion'] = (int)$row['id_estacion'];
+            $assignmentsByDevice[$row['id_dispositivo']][] = $row;
+        }
+        foreach ($assignmentsByDevice as $rows) {
+            // Consecutive assignment records are separate facts. Record exact
+            // handoffs without interpreting them as formal device replacement.
+            // A gap bracketed by assignments to this station leaves the station
+            // responsibility interval ambiguous and cannot support VERIFIED.
+            for ($i = 0; $i + 1 < count($rows); $i++) {
+                $left = $rows[$i];
+                $right = $rows[$i + 1];
+                $leftEnd = $this->normalizarUtcNivel2((string)($left['valido_hasta_utc'] ?? ''));
+                $rightStart = $this->normalizarUtcNivel2((string)($right['valido_desde_utc'] ?? ''));
+                if ($leftEnd === null || $rightStart === null) continue;
+                if ($leftEnd === $rightStart) {
+                    $assignmentTransitions[] = [
+                        'id_dispositivo'=>(int)$left['id_dispositivo'],
+                        'from_assignment_id'=>(int)$left['id'],
+                        'to_assignment_id'=>(int)$right['id'],
+                        'from_station_id'=>(int)$left['id_estacion'],
+                        'to_station_id'=>(int)$right['id_estacion'],
+                        'at_utc'=>$leftEnd,
+                        'classification'=>'ASSIGNMENT_HANDOFF_OBSERVED_NOT_DEVICE_REPLACEMENT'
+                    ];
+                }
+                if ($leftEnd < $rightStart
+                    && (int)$left['id_estacion'] === $idEstacion
+                    && (int)$right['id_estacion'] === $idEstacion
+                    && $leftEnd < $to && $rightStart > $from) {
+                    $scopeIssues[] = [
+                        'code'=>'ASSIGNMENT_HISTORY_GAP',
+                        'id_dispositivo'=>(int)$left['id_dispositivo'],
+                        'assignment_ids'=>[(int)$left['id'], (int)$right['id']],
+                        'from_utc'=>max($from, $leftEnd),
+                        'to_utc'=>min($to, $rightStart)
+                    ];
+                }
+            }
+            for ($i = 0; $i < count($rows); $i++) {
+                $a = $this->level2Interval($rows[$i]['valido_desde_utc'], $rows[$i]['valido_hasta_utc'], $from, $to);
+                if ($a === null) continue;
+                for ($j = $i + 1; $j < count($rows); $j++) {
+                    $b = $this->level2Interval($rows[$j]['valido_desde_utc'], $rows[$j]['valido_hasta_utc'], $from, $to);
+                    if ($b === null) continue;
+                    $overlapFrom = max($a['from_epoch'], $b['from_epoch']);
+                    $overlapTo = min($a['to_epoch'], $b['to_epoch']);
+                    if ($overlapFrom < $overlapTo) {
+                        $scopeIssues[] = [
+                            'code'=>'ASSIGNMENT_HISTORY_OVERLAP',
+                            'id_dispositivo'=>(int)$rows[$i]['id_dispositivo'],
+                            'assignment_ids'=>[(int)$rows[$i]['id'], (int)$rows[$j]['id']],
+                            'from_utc'=>gmdate('Y-m-d H:i:s', $overlapFrom),
+                            'to_utc'=>gmdate('Y-m-d H:i:s', $overlapTo)
+                        ];
+                    }
+                }
+            }
+        }
+
+        foreach ($deviceIds as $deviceId) {
+            $deviceAssignments = array_values(array_filter($assignments, static fn(array $row): bool => (int)$row['id_dispositivo'] === $deviceId));
+            $generationRows = $this->level2Rows($conexion,
+                'SELECT id_dispositivo, device_generation, estado, registrado_at_utc, cerrado_at_utc
+                 FROM op_rh_v2_dispositivo_generaciones WHERE id_dispositivo = ?
+                 ORDER BY registrado_at_utc, device_generation',
+                'i', [$deviceId]);
+            $parsedGenerations = [];
+            foreach ($generationRows as $row) {
+                $registered = $this->normalizarUtcNivel2((string)($row['registrado_at_utc'] ?? ''));
+                $closed = $row['cerrado_at_utc'] === null ? null : $this->normalizarUtcNivel2((string)$row['cerrado_at_utc']);
+                $state = strtoupper((string)($row['estado'] ?? ''));
+                if ($registered === null || ($row['cerrado_at_utc'] !== null && $closed === null)
+                    || !in_array($state, ['ACTIVE','CLOSED'], true)
+                    || ($state === 'ACTIVE' && $closed !== null)
+                    || ($state === 'CLOSED' && $closed === null)
+                    || ($closed !== null && $closed <= $registered)) {
+                    $scopeIssues[] = ['code'=>'GENERATION_INTERVAL_INVALID','id_dispositivo'=>$deviceId,'device_generation'=>(string)$row['device_generation']];
+                    continue;
+                }
+                $parsedGenerations[] = [
+                    'id_dispositivo'=>$deviceId,
+                    'device_generation'=>(string)$row['device_generation'],
+                    'estado'=>$state,
+                    'registrado_at_utc'=>$registered,
+                    'cerrado_at_utc'=>$closed
+                ];
+            }
+
+            // registrado_at_utc/cerrado_at_utc are server-observed registry
+            // boundaries, not device-local capture timestamps. A successor
+            // registered after this window may have been created offline
+            // earlier; do not back-attribute it or claim the predecessor is
+            // the complete set for the window.
+            foreach ($parsedGenerations as $generation) {
+                if ($generation['registrado_at_utc'] > $to) {
+                    $scopeIssues[] = [
+                        'code'=>'GENERATION_REGISTERED_AFTER_WINDOW_UNRESOLVED',
+                        'id_dispositivo'=>$deviceId,
+                        'device_generation'=>$generation['device_generation'],
+                        'registered_at_utc'=>$generation['registrado_at_utc'],
+                        'window_to_utc'=>$to
+                    ];
+                }
+            }
+
+            foreach ($deviceAssignments as $assignment) {
+                $assignmentInterval = $this->level2Interval((string)$assignment['valido_desde_utc'], $assignment['valido_hasta_utc'] === null ? null : (string)$assignment['valido_hasta_utc'], $from, $to);
+                if ($assignmentInterval === null) {
+                    $scopeIssues[] = ['code'=>'ASSIGNMENT_INTERVAL_INVALID','id_dispositivo'=>$deviceId,'assignment_id'=>(int)$assignment['id']];
+                    continue;
+                }
+                $assignmentFrom = $assignmentInterval['from_epoch'];
+                $assignmentTo = $assignmentInterval['to_epoch'];
+                $covered = [];
+                foreach ($parsedGenerations as $generation) {
+                    $genFrom = strtotime($generation['registrado_at_utc'].' UTC');
+                    $genTo = $generation['cerrado_at_utc'] === null ? PHP_INT_MAX : strtotime($generation['cerrado_at_utc'].' UTC');
+                    $effectiveFrom = max($assignmentFrom, $genFrom);
+                    $effectiveTo = min($assignmentTo, $genTo);
+                    $endpointOnly = $effectiveFrom === $effectiveTo && $effectiveFrom === strtotime($to.' UTC')
+                        && ($assignment['valido_hasta_utc'] === null || (string)$assignment['valido_hasta_utc'] > $to)
+                        && ($generation['cerrado_at_utc'] === null || $generation['cerrado_at_utc'] > $to);
+                    if ($effectiveFrom > $effectiveTo || ($effectiveFrom === $effectiveTo && !$endpointOnly)) continue;
+                    $covered[] = ['from'=>$effectiveFrom,'to'=>$effectiveTo,'generation'=>$generation];
+                    $inclusiveEnd = $effectiveTo === strtotime($to.' UTC')
+                        && ($assignment['valido_hasta_utc'] === null || (string)$assignment['valido_hasta_utc'] > $to)
+                        && ($generation['cerrado_at_utc'] === null || $generation['cerrado_at_utc'] > $to);
+                    $key = $deviceId.'|'.$generation['device_generation'];
+                    if (!isset($generations[$key])) {
+                        $generations[$key] = $generation + ['responsibility_intervals'=>[]];
+                    }
+                    $generations[$key]['responsibility_intervals'][] = [
+                        'assignment_id'=>(int)$assignment['id'],
+                        'station_id'=>(int)$assignment['id_estacion'],
+                        'from_utc'=>gmdate('Y-m-d H:i:s', $effectiveFrom),
+                        'to_utc'=>gmdate('Y-m-d H:i:s', $effectiveTo),
+                        'to_inclusive'=>$inclusiveEnd
+                    ];
+                }
+                usort($covered, static fn(array $a,array $b): int => [$a['from'],$a['to'],$a['generation']['device_generation']] <=> [$b['from'],$b['to'],$b['generation']['device_generation']]);
+                $cursor = $assignmentFrom;
+                $previousGeneration = null;
+                foreach ($covered as $entry) {
+                    if ($entry['from'] > $cursor) {
+                        $scopeIssues[] = ['code'=>'GENERATION_SCOPE_GAP','id_dispositivo'=>$deviceId,'assignment_id'=>(int)$assignment['id'],'from_utc'=>gmdate('Y-m-d H:i:s',$cursor),'to_utc'=>gmdate('Y-m-d H:i:s',$entry['from'])];
+                    }
+                    if ($entry['from'] < $cursor) {
+                        $scopeIssues[] = ['code'=>'GENERATION_INTERVAL_OVERLAP','id_dispositivo'=>$deviceId,'assignment_id'=>(int)$assignment['id'],'from_utc'=>gmdate('Y-m-d H:i:s',$entry['from']),'to_utc'=>gmdate('Y-m-d H:i:s',min($cursor,$entry['to']))];
+                    }
+                    if ($previousGeneration !== null && $entry['from'] === $cursor
+                        && $previousGeneration['device_generation'] !== $entry['generation']['device_generation']) {
+                        $transitionAt = gmdate('Y-m-d H:i:s', $cursor);
+                        $transitions[] = [
+                            'id_dispositivo'=>$deviceId,
+                            'from_generation'=>$previousGeneration['device_generation'],
+                            'to_generation'=>$entry['generation']['device_generation'],
+                            'at_utc'=>$transitionAt,
+                            'reset_boundary'=>'UNRESOLVED'
+                        ];
+                        // Contract §5.4 invalidates a Level 2 frontier that
+                        // crosses a durable queue reset. Registry timestamps
+                        // establish only API-observed boundaries; they do not
+                        // prove local capture continuity or §9.4 replacement.
+                        if ($transitionAt > $from && $transitionAt < $to) {
+                            $scopeIssues[] = [
+                                'code'=>'GENERATION_RESET_BOUNDARY_UNRESOLVED',
+                                'id_dispositivo'=>$deviceId,
+                                'from_generation'=>$previousGeneration['device_generation'],
+                                'to_generation'=>$entry['generation']['device_generation'],
+                                'at_utc'=>$transitionAt
+                            ];
+                        }
+                    }
+                    if ($entry['to'] > $cursor) {
+                        $cursor = $entry['to'];
+                        $previousGeneration = $entry['generation'];
+                    }
+                }
+                if ($cursor < $assignmentTo) {
+                    $scopeIssues[] = ['code'=>'GENERATION_SCOPE_GAP','id_dispositivo'=>$deviceId,'assignment_id'=>(int)$assignment['id'],'from_utc'=>gmdate('Y-m-d H:i:s',$cursor),'to_utc'=>gmdate('Y-m-d H:i:s',$assignmentTo)];
+                }
+                if ($covered === []) {
+                    $scopeIssues[] = ['code'=>'GENERATION_SCOPE_UNKNOWN','id_dispositivo'=>$deviceId,'assignment_id'=>(int)$assignment['id'],'from_utc'=>gmdate('Y-m-d H:i:s',$assignmentFrom),'to_utc'=>gmdate('Y-m-d H:i:s',$assignmentTo)];
+                }
+            }
+        }
+
+        foreach ($generations as &$generation) {
+            usort($generation['responsibility_intervals'], static fn(array $a,array $b): int => [$a['from_utc'],$a['to_utc'],$a['assignment_id']] <=> [$b['from_utc'],$b['to_utc'],$b['assignment_id']]);
+        }
+        unset($generation);
+        // A generation boundary can coincide with two adjacent assignment
+        // rows. Compare the clipped responsibility intervals as a whole: the
+        // per-assignment loop cannot see the predecessor in that case.
+        $intervalsByDevice = [];
+        foreach ($generations as $generation) {
+            foreach ($generation['responsibility_intervals'] as $interval) {
+                $intervalsByDevice[$generation['id_dispositivo']][] = $interval + ['device_generation'=>$generation['device_generation']];
+            }
+        }
+        foreach ($intervalsByDevice as $deviceId => $intervals) {
+            usort($intervals, static fn(array $a, array $b): int => [$a['from_utc'],$a['to_utc'],$a['assignment_id']] <=> [$b['from_utc'],$b['to_utc'],$b['assignment_id']]);
+            for ($i = 1; $i < count($intervals); $i++) {
+                $left = $intervals[$i-1]; $right = $intervals[$i];
+                $at = $right['from_utc'];
+                if ($left['assignment_id'] === $right['assignment_id'] || $left['to_utc'] !== $at
+                    || $left['device_generation'] === $right['device_generation'] || $at <= $from || $at >= $to) continue;
+                $transitions[] = ['id_dispositivo'=>$deviceId,'from_generation'=>$left['device_generation'],'to_generation'=>$right['device_generation'],'at_utc'=>$at,'reset_boundary'=>'UNRESOLVED'];
+                $scopeIssues[] = ['code'=>'GENERATION_RESET_BOUNDARY_UNRESOLVED','id_dispositivo'=>$deviceId,'from_generation'=>$left['device_generation'],'to_generation'=>$right['device_generation'],'at_utc'=>$at];
+            }
+        }
+        $generations = array_values($generations);
+        usort($generations, static fn(array $a,array $b): int => [$a['id_dispositivo'],$a['device_generation']] <=> [$b['id_dispositivo'],$b['device_generation']]);
+        $scopeIssues = $this->uniqueSortedLevel2Records($scopeIssues);
+        $transitions = $this->uniqueSortedLevel2Records($transitions);
+        $assignmentTransitions = $this->uniqueSortedLevel2Records($assignmentTransitions);
+        return ['generation_interval_basis'=>'API_REGISTRY_OBSERVED_NOT_DEVICE_CAPTURE_BOUNDARY','generations'=>$generations,'scope_issues'=>$scopeIssues,'generation_transitions'=>$transitions,'assignment_transitions'=>$assignmentTransitions,'scope_known'=>$scopeIssues === []];
+    }
+
+    private function normalizarUtcNivel2(string $value): ?string {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, new DateTimeZone('UTC'));
+        $errors = DateTimeImmutable::getLastErrors();
+        if ($date === false || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) || $date->format('Y-m-d H:i:s') !== $value) return null;
+        return $value;
+    }
+
+    /** Return clipped half-open assignment interval epochs, bounded by the closed query window. */
+    private function level2Interval(string $start, ?string $end, string $from, string $to): ?array {
+        $startUtc = $this->normalizarUtcNivel2($start);
+        $endUtc = $end === null ? null : $this->normalizarUtcNivel2($end);
+        if ($startUtc === null || ($end !== null && $endUtc === null) || ($endUtc !== null && $endUtc <= $startUtc)) return null;
+        $fromEpoch = strtotime($from.' UTC');
+        $toEpoch = strtotime($to.' UTC');
+        $startEpoch = max($fromEpoch, strtotime($startUtc.' UTC'));
+        $endEpoch = min($toEpoch, $endUtc === null ? PHP_INT_MAX : strtotime($endUtc.' UTC'));
+        $endpointOnly = $startEpoch === $endEpoch && $startEpoch === $toEpoch
+            && ($endUtc === null || $endUtc > $to);
+        if ($startEpoch > $endEpoch || ($startEpoch === $endEpoch && !$endpointOnly)) return null;
+        return ['from_epoch'=>$startEpoch,'to_epoch'=>$endEpoch];
+    }
+
+    private function level2Rows($conexion, string $sql, string $types, array $values): array {
+        $stmt = $conexion->prepare($sql);
+        if (!$stmt) throw new RuntimeException('LEVEL2_GENERATION_SCOPE_QUERY_FAILED');
+        if ($types !== '') {
+            $params = [$types];
+            foreach ($values as $index => &$value) $params[] = &$value;
+            unset($value);
+            if (!call_user_func_array([$stmt, 'bind_param'], $params)) {
+                $stmt->close();
+                throw new RuntimeException('LEVEL2_GENERATION_SCOPE_QUERY_FAILED');
+            }
+        }
+        if (!$stmt->execute()) {
+            $stmt->close();
+            throw new RuntimeException('LEVEL2_GENERATION_SCOPE_QUERY_FAILED');
+        }
+        $result = $stmt->get_result();
+        if (!$result) {
+            $stmt->close();
+            throw new RuntimeException('LEVEL2_GENERATION_SCOPE_QUERY_FAILED');
+        }
+        $rows = [];
+        while ($row = $result->fetch_assoc()) $rows[] = $row;
         $stmt->close();
-        return $relevantes;
+        return $rows;
+    }
+
+    private function uniqueSortedLevel2Records(array $rows): array {
+        $byJson = [];
+        foreach ($rows as $row) {
+            if (isset($row['assignment_ids'])) sort($row['assignment_ids'], SORT_NUMERIC);
+            ksort($row, SORT_STRING);
+            $json = json_encode($row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            $byJson[$json] = $row;
+        }
+        ksort($byJson, SORT_STRING);
+        return array_values($byJson);
     }
 
     // 3. Ingesta y Validación de Secuencia Nivel 2
@@ -476,7 +784,9 @@ class Level2ServerService {
 
         // B. Obtener dispositivos y generaciones relevantes para la estación e intervalo
         $relevantes = $this->obtenerGeneracionesYDispositivosRelevantes($conexion, $idEstacion, $fromUtc, $toUtc);
-        if (empty($relevantes)) {
+        $generaciones = $relevantes['generations'] ?? [];
+        $scopeIssues = $relevantes['scope_issues'] ?? [];
+        if ($generaciones === []) {
             return [
                 'window_level2_status' => 'UNKNOWN',
                 'delivery_completeness' => 'UNKNOWN',
@@ -492,7 +802,7 @@ class Level2ServerService {
         $timeWindowAttribution = 'VERIFIED';
 
         // C. Evaluar Delivery Completeness & Telemetry para cada dispositivo relevante
-        foreach ($relevantes as $rel) {
+        foreach ($generaciones as $rel) {
             $dispId = $rel['id_dispositivo'];
             $gen = $rel['device_generation'];
 
@@ -511,53 +821,52 @@ class Level2ServerService {
                 $deliveryCompleteness = 'INCOMPLETE';
             }
 
-            // Check Telemetría Operativa en el intervalo
-            $stmtTelem = $conexion->prepare('SELECT telemetry_sequence, observado_at_utc, server_received_at_utc, clock_status, payload_json FROM op_rh_v2_dispositivo_telemetria WHERE id_dispositivo = ? AND device_generation = ? AND observado_at_utc >= ? AND observado_at_utc <= ? ORDER BY observado_at_utc ASC, telemetry_sequence ASC');
-            $stmtTelem->bind_param('isss', $dispId, $gen, $fromUtc, $toUtc);
-            $stmtTelem->execute();
-            $resTelem = $stmtTelem->get_result();
-
-            $telemetrias = [];
-            while ($tRow = $resTelem->fetch_assoc()) {
-                $telemetrias[] = $tRow;
-            }
-            $stmtTelem->close();
-
-            if (empty($telemetrias)) {
-                if ($operationalCoverage !== 'INCOMPLETE') {
-                    $operationalCoverage = 'UNKNOWN';
+            // Telemetry and time attribution are evaluated only over this
+            // generation's station-responsibility slices, never the global window.
+            foreach (($rel['responsibility_intervals'] ?? []) as $responsibility) {
+                $responsibilityFrom = (string)$responsibility['from_utc'];
+                $responsibilityTo = (string)$responsibility['to_utc'];
+                $endOperator = ($responsibility['to_inclusive'] ?? false) === true ? '<=' : '<';
+                $sqlTelem = 'SELECT telemetry_sequence, observado_at_utc, server_received_at_utc, clock_status, payload_json
+                             FROM op_rh_v2_dispositivo_telemetria
+                             WHERE id_dispositivo = ? AND device_generation = ?
+                               AND observado_at_utc >= ? AND observado_at_utc '.$endOperator.' ?
+                             ORDER BY observado_at_utc ASC, telemetry_sequence ASC';
+                $stmtTelem = $conexion->prepare($sqlTelem);
+                if (!$stmtTelem) throw new RuntimeException('LEVEL2_TELEMETRY_SCOPE_QUERY_FAILED');
+                $stmtTelem->bind_param('isss', $dispId, $gen, $responsibilityFrom, $responsibilityTo);
+                if (!$stmtTelem->execute()) {
+                    $stmtTelem->close();
+                    throw new RuntimeException('LEVEL2_TELEMETRY_SCOPE_QUERY_FAILED');
                 }
-                if ($timeWindowAttribution === 'VERIFIED') {
-                    $timeWindowAttribution = 'UNKNOWN';
+                $resTelem = $stmtTelem->get_result();
+                if (!$resTelem) {
+                    $stmtTelem->close();
+                    throw new RuntimeException('LEVEL2_TELEMETRY_SCOPE_QUERY_FAILED');
                 }
-            } else {
+                $telemetrias = [];
+                while ($tRow = $resTelem->fetch_assoc()) $telemetrias[] = $tRow;
+                $stmtTelem->close();
+
+                if ($telemetrias === []) {
+                    if ($operationalCoverage !== 'INCOMPLETE') $operationalCoverage = 'UNKNOWN';
+                    if ($timeWindowAttribution === 'VERIFIED') $timeWindowAttribution = 'UNKNOWN';
+                    continue;
+                }
                 $maxGapAllowed = (int)$policy['max_heartbeat_gap_seconds'];
-                $prevTime = strtotime($fromUtc);
+                $prevTime = strtotime($responsibilityFrom.' UTC');
                 $prevTelemetrySequence = null;
-
                 foreach ($telemetrias as $t) {
-                    $currTime = strtotime($t['observado_at_utc']);
-                    if (($currTime - $prevTime) > $maxGapAllowed) {
-                        $operationalCoverage = 'INCOMPLETE';
-                    }
+                    $currTime = strtotime((string)$t['observado_at_utc'].' UTC');
+                    if (($currTime - $prevTime) > $maxGapAllowed) $operationalCoverage = 'INCOMPLETE';
                     $prevTime = $currTime;
-
                     if ((int)$policy['require_telemetry_continuity'] === 1) {
                         $telemetrySequence = (int)$t['telemetry_sequence'];
-                        if ($telemetrySequence < 1 || ($prevTelemetrySequence !== null && $telemetrySequence !== $prevTelemetrySequence + 1)) {
-                            $operationalCoverage = 'INCOMPLETE';
-                        }
+                        if ($telemetrySequence < 1 || ($prevTelemetrySequence !== null && $telemetrySequence !== $prevTelemetrySequence + 1)) $operationalCoverage = 'INCOMPLETE';
                         $prevTelemetrySequence = $telemetrySequence;
                     }
-
                     $healthPayload = json_decode((string)($t['payload_json'] ?? ''), true);
-                    $requiredHealthSignals = [
-                        'application_running',
-                        'sdk_initialized',
-                        'sensor_connected',
-                        'capture_thread_alive',
-                        'queue_writable'
-                    ];
+                    $requiredHealthSignals = ['application_running','sdk_initialized','sensor_connected','capture_thread_alive','queue_writable'];
                     $healthEvidenceComplete = is_array($healthPayload);
                     $captureHealthy = true;
                     foreach ($requiredHealthSignals as $healthSignal) {
@@ -565,36 +874,29 @@ class Level2ServerService {
                             $healthEvidenceComplete = false;
                             continue;
                         }
-                        if ($healthPayload[$healthSignal] === false) {
-                            $captureHealthy = false;
-                        }
+                        if ($healthPayload[$healthSignal] === false) $captureHealthy = false;
                     }
+                    if (!$captureHealthy) $operationalCoverage = 'INCOMPLETE';
+                    elseif (!$healthEvidenceComplete && $operationalCoverage === 'VERIFIED') $operationalCoverage = 'UNKNOWN';
 
-                    if (!$captureHealthy) {
-                        $operationalCoverage = 'INCOMPLETE';
-                    } elseif (!$healthEvidenceComplete && $operationalCoverage === 'VERIFIED') {
-                        $operationalCoverage = 'UNKNOWN';
-                    }
-
-                    // Calidad del tiempo de origen
-                    $recTime = strtotime($t['server_received_at_utc']);
-                    if (abs($recTime - $currTime) > (int)$policy['max_clock_drift_seconds']) {
-                        $timeWindowAttribution = 'DEGRADED';
-                    }
-
+                    $recTime = strtotime((string)$t['server_received_at_utc'].' UTC');
+                    if (abs($recTime - $currTime) > (int)$policy['max_clock_drift_seconds']) $timeWindowAttribution = 'DEGRADED';
                     $clockStatus = strtoupper(trim((string)($t['clock_status'] ?? '')));
                     if ($clockStatus === '') {
-                        if ($timeWindowAttribution === 'VERIFIED') {
-                            $timeWindowAttribution = 'UNKNOWN';
-                        }
-                    } elseif ($clockStatus !== 'SYNCED') {
-                        $timeWindowAttribution = 'DEGRADED';
-                    }
+                        if ($timeWindowAttribution === 'VERIFIED') $timeWindowAttribution = 'UNKNOWN';
+                    } elseif ($clockStatus !== 'SYNCED') $timeWindowAttribution = 'DEGRADED';
                 }
-                if ((strtotime($toUtc) - $prevTime) > $maxGapAllowed) {
-                    $operationalCoverage = 'INCOMPLETE';
-                }
+                $responsibilityEnd = strtotime($responsibilityTo.' UTC');
+                if (($responsibilityEnd - $prevTime) > $maxGapAllowed) $operationalCoverage = 'INCOMPLETE';
             }
+        }
+
+        // A known registry/assignment gap or overlap is insufficient evidence
+        // for a positive claim. Known negative evidence remains INCOMPLETE.
+        if ($scopeIssues !== []) {
+            if ($deliveryCompleteness === 'VERIFIED') $deliveryCompleteness = 'UNKNOWN';
+            if ($operationalCoverage === 'VERIFIED') $operationalCoverage = 'UNKNOWN';
+            if ($timeWindowAttribution === 'VERIFIED') $timeWindowAttribution = 'UNKNOWN';
         }
 
         // D. Determinar Estado Consolidado Nivel 2
@@ -638,7 +940,7 @@ class Level2ServerService {
         $canonicalEvidenceJson = json_encode($evidenceData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $manifestDigest = hash('sha256', $canonicalEvidenceJson);
 
-        $relevantesJson = json_encode($relevantes);
+        $relevantesJson = json_encode($relevantes, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
         $stmtInsEval = $conexion->prepare('INSERT INTO op_rh_v2_level2_window_evaluations (evaluation_ref, id_estacion, window_from_utc, window_to_utc, coverage_policy_ref, relevant_device_generations_json, delivery_completeness, operational_coverage, time_window_attribution, window_level2_status, has_zero_governed_events, evaluated_at_utc, manifest_digest, canonical_evidence_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         $stmtInsEval->bind_param('sissssssssisss', $evaluationRef, $idEstacion, $fromUtc, $toUtc, $coveragePolicyRef, $relevantesJson, $deliveryCompleteness, $operationalCoverage, $timeWindowAttribution, $overallStatus, $hasZeroGovernedEvents, $evaluatedAtUtc, $manifestDigest, $canonicalEvidenceJson);

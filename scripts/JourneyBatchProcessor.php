@@ -189,13 +189,63 @@ final class JourneyBatchProcessor
 
     private static function canonicalGenerationSet(array $rows): string
     {
-        $normalized=[];
-        foreach ($rows as $row) {
-            if (!is_array($row)||!isset($row['id_dispositivo'],$row['device_generation'],$row['estado'])) return '';
-            $normalized[]=['id_dispositivo'=>(int)$row['id_dispositivo'],'device_generation'=>(string)$row['device_generation'],'estado'=>(string)$row['estado']];
+        // Legacy persisted evaluations contain a flat list. They remain
+        // readable, but cannot match the new interval-aware representation.
+        $isLegacy = array_is_list($rows);
+        if ($isLegacy) {
+            $generationRows = $rows;
+            $scopeIssues = [];
+            $transitions = [];
+            $assignmentTransitions = [];
+            $intervalBasis = null;
+        } else {
+            if (!isset($rows['generations'],$rows['scope_issues'],$rows['generation_transitions'])
+                || ($rows['generation_interval_basis'] ?? null) !== 'API_REGISTRY_OBSERVED_NOT_DEVICE_CAPTURE_BOUNDARY'
+                || !is_array($rows['generations']) || !is_array($rows['scope_issues'])
+                || !is_array($rows['generation_transitions']) || !is_bool($rows['scope_known'] ?? null)
+                || (($rows['scope_known'] ?? false) === true && $rows['scope_issues'] !== [])) return '';
+            $generationRows = $rows['generations'];
+            $scopeIssues = $rows['scope_issues'];
+            $transitions = $rows['generation_transitions'];
+            $assignmentTransitions = $rows['assignment_transitions'] ?? [];
+            if (!is_array($assignmentTransitions)) return '';
+            $intervalBasis = $rows['generation_interval_basis'];
         }
-        usort($normalized,static fn($a,$b)=>[$a['id_dispositivo'],$a['device_generation'],$a['estado']]<=>[$b['id_dispositivo'],$b['device_generation'],$b['estado']]);
-        return json_encode($normalized,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES);
+        foreach (array_merge($scopeIssues,$transitions,$assignmentTransitions) as $record) if (!is_array($record)) return '';
+        $normalized=[];
+        foreach ($generationRows as $row) {
+            if (!is_array($row)||!isset($row['id_dispositivo'],$row['device_generation'],$row['estado'])) return '';
+            $intervals = $row['responsibility_intervals'] ?? [];
+            if (!is_array($intervals)) return '';
+            foreach ($intervals as $interval) {
+                if (!is_array($interval) || !isset($interval['assignment_id'],$interval['station_id'],$interval['from_utc'],$interval['to_utc'])
+                    || !is_bool($interval['to_inclusive'] ?? null)) return '';
+            }
+            usort($intervals,static fn($a,$b)=>[$a['from_utc'],$a['to_utc'],$a['assignment_id']]<=>[$b['from_utc'],$b['to_utc'],$b['assignment_id']]);
+            $normalized[]=[
+                'id_dispositivo'=>(int)$row['id_dispositivo'],
+                'device_generation'=>(string)$row['device_generation'],
+                'estado'=>(string)$row['estado'],
+                'registrado_at_utc'=>isset($row['registrado_at_utc'])?(string)$row['registrado_at_utc']:null,
+                'cerrado_at_utc'=>isset($row['cerrado_at_utc'])?(string)$row['cerrado_at_utc']:null,
+                'responsibility_intervals'=>$intervals
+            ];
+        }
+        usort($normalized,static fn($a,$b)=>[$a['id_dispositivo'],$a['device_generation']]<=>[$b['id_dispositivo'],$b['device_generation']]);
+        $canonicalRecords = static function(array $records): array {
+            foreach ($records as &$record) {
+                ksort($record,SORT_STRING);
+                foreach ($record as &$value) if (is_array($value) && array_is_list($value)) sort($value);
+                unset($value);
+            }
+            unset($record);
+            usort($records,static fn($a,$b)=>json_encode($a,JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE)<=>json_encode($b,JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE));
+            return $records;
+        };
+        $scopeIssues=$canonicalRecords($scopeIssues);
+        $transitions=$canonicalRecords($transitions);
+        $assignmentTransitions=$canonicalRecords($assignmentTransitions);
+        return json_encode(['generation_interval_basis'=>$intervalBasis,'generations'=>$normalized,'scope_issues'=>$scopeIssues,'generation_transitions'=>$transitions,'assignment_transitions'=>$assignmentTransitions,'scope_known'=>!$isLegacy ? $rows['scope_known'] : true],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);
     }
 }
 

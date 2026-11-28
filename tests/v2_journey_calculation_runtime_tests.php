@@ -130,6 +130,17 @@ $generationResult = $level2Service->registrarGeneracion($conexion, $deviceId, $d
 if (empty($generationResult['success'])) {
     throw new RuntimeException('Could not register the isolated Level 2 test generation.');
 }
+// This suite evaluates synthetic historical days. The generation must have
+// existed before those windows; registrarGeneracion() correctly stamps the
+// real current time, so align only this isolated fixture's API-observed start.
+$stmtGenerationFixture = $conexion->prepare("UPDATE op_rh_v2_dispositivo_generaciones SET registrado_at_utc = '2026-10-01 00:00:00' WHERE id_dispositivo = ? AND device_generation = ?");
+$stmtGenerationFixture->bind_param('is', $deviceId, $deviceGeneration);
+$stmtGenerationFixture->execute();
+if ($stmtGenerationFixture->affected_rows !== 1) {
+    $stmtGenerationFixture->close();
+    throw new RuntimeException('Could not align the synthetic historical generation fixture.');
+}
+$stmtGenerationFixture->close();
 $assignmentResult = $level2Service->registrarAsignacionEstacion($conexion, $deviceId, $physicalStationId, '2026-10-01 00:00:00');
 if (empty($assignmentResult['success'])) {
     throw new RuntimeException('Could not assign the isolated Level 2 test generation to its physical station.');

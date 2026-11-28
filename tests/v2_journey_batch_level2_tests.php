@@ -24,6 +24,14 @@ l2Check(!JourneyBatchProcessor::shouldEvaluateLevel2($broader,4,$l2From,$l2To,'P
 l2Check(JourneyBatchProcessor::shouldEvaluateLevel2(null,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$gen,null,'2026-11-27 22:00:00'),'absent evaluation is eligible for first evaluation');
 l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($base,5,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$gen,null,'2026-11-27 22:00:00'),'station isolation rejects reuse from another physical station');
 l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($base,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',[['id_dispositivo'=>8,'device_generation'=>'g2','estado'=>'ACTIVE']],null,'2026-11-27 22:00:00'),'changed relevant generation triggers reevaluation');
+$scopeA=['generation_interval_basis'=>'API_REGISTRY_OBSERVED_NOT_DEVICE_CAPTURE_BOUNDARY','generations'=>[['id_dispositivo'=>7,'device_generation'=>'g1','estado'=>'CLOSED','registrado_at_utc'=>'2026-11-27 01:00:00','cerrado_at_utc'=>'2026-11-27 10:00:00','responsibility_intervals'=>[['assignment_id'=>1,'station_id'=>4,'from_utc'=>'2026-11-27 02:00:00','to_utc'=>'2026-11-27 10:00:00','to_inclusive'=>false]]]],'scope_issues'=>[],'generation_transitions'=>[],'assignment_transitions'=>[],'scope_known'=>true];
+$scopeB=$scopeA; $scopeB['generations'][0]['responsibility_intervals'][0]['to_utc']='2026-11-27 09:59:59';
+$scopedLatest=array_replace($base,['relevant_device_generations_json'=>json_encode($scopeA,JSON_UNESCAPED_SLASHES)]);
+l2Check(!JourneyBatchProcessor::shouldEvaluateLevel2($scopedLatest,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$scopeA,null,'2026-11-27 22:00:00'),'unchanged temporal responsibility scope reuses evaluation');
+l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($scopedLatest,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$scopeB,null,'2026-11-27 22:00:00'),'changed responsibility boundary invalidates stored Level 2 reuse');
+l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($base,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$scopeA,null,'2026-11-27 22:00:00'),'legacy generation-only evaluation is not reused for interval-aware scope');
+$scopeAssignmentChanged=$scopeA; $scopeAssignmentChanged['assignment_transitions']=[['id_dispositivo'=>7,'from_assignment_id'=>1,'to_assignment_id'=>2,'from_station_id'=>4,'to_station_id'=>5,'at_utc'=>'2026-11-27 10:00:00','classification'=>'ASSIGNMENT_HANDOFF_OBSERVED_NOT_DEVICE_REPLACEMENT']];
+l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($scopedLatest,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$scopeAssignmentChanged,null,'2026-11-27 22:00:00'),'assignment transition-only evidence changes invalidate stale Level 2 reuse');
 l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($base,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$gen,'2026-11-27 21:30:00','2026-11-27 22:00:00'),'late-arriving telemetry or punch triggers reevaluation');
 l2Check(!JourneyBatchProcessor::shouldEvaluateLevel2($base,4,$l2From,$l2To,'POLICY_V1.0_DEFAULT',$gen,'2026-11-27 21:00:00','2026-11-27 21:00:00'),'same-second source is deferred until a later cycle');
 l2Check(JourneyBatchProcessor::shouldEvaluateLevel2($base,4,$l2From,$l2To,'OTHER_POLICY',$gen,null,'2026-11-27 22:00:00'),'coverage policy change invalidates prior result');
@@ -41,10 +49,13 @@ catch (RuntimeException $e) { l2Check($e->getMessage()==='BATCH_LEVEL2_DECISION_
 
 $runtime=file_get_contents(__DIR__.'/../scripts/journey_batch_runtime.php');
 $cli=file_get_contents(__DIR__.'/../scripts/journey_processor.php');
+$httpController=file_get_contents(__DIR__.'/../modelo/v2/journey/JourneyEvaluationV2Controller.php');
 $shared=file_get_contents(__DIR__.'/../modelo/v2/journey/JourneySharedExecutionService.php');
 $plan=file_get_contents(__DIR__.'/../modelo/v2/journey/JourneyV11EvaluationPlan.php');
 l2Check(str_contains($runtime,'$service->evaluarVentanaNivel2($db,$physical,$from,$to,$policyRef)'),'batch execute reuses the canonical Level2 evaluator');
 l2Check(str_contains($runtime,'JourneySharedExecutionService($db))->evaluate($w,$s,$d,true,')&&str_contains($shared,'$beforeEvaluation($worker, $station, $date)')&&strpos($shared,'$beforeWrites($worker, $station, $date)')<strpos($shared,'$beforeEvaluation($worker, $station, $date)'),'batch preflight precedes Level2 inside worker lock');
+l2Check(str_contains($httpController,'JourneyBatchProcessor::validateLevel2BeforeExecution(')&&str_contains($httpController,'journeyBatchEvaluateLevel2($conexion, $worker, $workplace, $date)')&&str_contains($httpController,'->evaluate('),'HTTP J1 route uses the canonical Level2 decision under the shared worker lock and rejects ephemeral UNKNOWN');
+l2Check(str_contains($httpController,'policy($workplace, $date) === null')&&str_contains($httpController,'Preserve the historical V1.0 response semantics'),'HTTP route retains its historical V1.0 Level2 path');
 l2Check(str_contains($runtime,'if (!$execute)')&&str_contains($runtime,'journeyProcessorDryRun($db,$w,$s,$d,$coverageAuthorizationContext)'),'batch dry-run follows the read-only preview branch with the service scope context');
 l2Check(str_contains($runtime,'m.ocurrido_at_utc>=? AND m.ocurrido_at_utc<=?')&&str_contains($runtime,'JourneyBatchProcessor::validateLevel2BeforeExecution(journeyBatchEvaluateLevel2'),'late punch input is scoped to the evaluated window and non-provisional ephemeral results fail closed');
 l2Check(str_contains($runtime,'$checkpoint=$execute?new JourneyBatchCheckpoint')&&str_contains($runtime,'if ($checkpoint!==null) $checkpoint->save($state)'),'dry-run does not create or persist checkpoint state');
