@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a web-root artifact from an explicit runtime allowlist. Tests,
+# Build a web-root artifact exclusively from the committed HEAD runtime. Tests,
 # documentation drafts, migrations, local credentials, Git metadata, and
 # temporary batch state are intentionally never copied.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-HEAD_SHORT="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
-OUTPUT="${1:-/tmp/checador-v2-api-release-${HEAD_SHORT}-working-tree.tar.gz}"
+HEAD_SHA="$(git -C "$ROOT" rev-parse --verify HEAD^{commit})"
+HEAD_SHORT="${HEAD_SHA:0:12}"
+OUTPUT="${1:-/tmp/checador-v2-api-release-${HEAD_SHORT}.tar.gz}"
 OUTPUT_DIR="$(dirname "$OUTPUT")"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
@@ -19,19 +20,11 @@ esac
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/checador-api-release.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 
-for path in index.php .htaccess modelo scripts/JourneyBatchProcessor.php \
-    scripts/JourneyEnvironmentProfile.php scripts/journey_batch_runtime.php \
-    scripts/journey_processor.php; do
-    test -e "$ROOT/$path" || { echo "Required runtime path missing: $path" >&2; exit 2; }
-done
-
-cp -p "$ROOT/index.php" "$ROOT/.htaccess" "$STAGE/"
-cp -a "$ROOT/modelo" "$STAGE/modelo"
-mkdir -p "$STAGE/scripts"
-for path in JourneyBatchProcessor.php JourneyEnvironmentProfile.php \
-    journey_batch_runtime.php journey_processor.php; do
-    cp -p "$ROOT/scripts/$path" "$STAGE/scripts/$path"
-done
+# Never read runtime files from the index or working tree: staged, modified and
+# untracked files cannot enter a release bearing the HEAD commit identifier.
+git -C "$ROOT" archive --format=tar "$HEAD_SHA" -- index.php .htaccess modelo \
+    scripts/JourneyBatchProcessor.php scripts/JourneyEnvironmentProfile.php \
+    scripts/journey_batch_runtime.php scripts/journey_processor.php | tar -xf - -C "$STAGE"
 
 # Refuse symlinks and sensitive local material in the staged runtime tree.
 if find "$STAGE" -type l -print -quit | grep -q .; then
