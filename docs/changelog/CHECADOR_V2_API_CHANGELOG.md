@@ -1,3 +1,9 @@
+## 2026-11-30 — Governed punch ingestion atomicity
+- Owner decision: reject unregistered device generations with HTTP 400 before persisting a new raw punch or Level 2 metadata; retain the event identity for a later authorized retry.
+- The governed ingestion path now locks the registered generation and commits or rolls back raw punch and sidecar on the same connection. Existing Level 1 ingestion and historical records remain unchanged.
+- Added a versioned clarification and focused synthetic T09 regressions. The isolated runner passed unregistered generation, retry, cross-station device/generation checks, sequence collision and injected sidecar-failure rollback. Two independent HTTP connections were observed simultaneously executing the locked generation query; retry and sequence-collision races finished without duplicate rows. T07, 27 temporal Level 2 checks and the corrected telemetry suite (18/18) passed. Real Lector implementation compatibility remains pending.
+- No production migrations, operational database writes, deployments, commits or pushes.
+
 ## 2026-11-28 — Level 2 temporal generation scope correction
 - **Activity:** `LEVEL2_TEMPORAL_GENERATION_SCOPE_CORRECTION_V1`.
 - **Root cause:** The relevant-generation query joined every station-assigned device to every generation and ignored generation registry timestamps. The evaluator then queried each generation's telemetry over the entire global window, allowing generations closed before the window to affect coverage and allowing responsibility outside a device's station assignment to be attributed.

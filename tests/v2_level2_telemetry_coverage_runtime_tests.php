@@ -44,10 +44,11 @@ function l2_telemetry_fixture(Level2ServerService $service, mysqli $db, int $sta
     $deviceId = (int)$stmt->insert_id;
     $stmt->close();
 
-    $registered = $service->registrarGeneracion($db, $deviceId, $uuid, $generation);
-    if (empty($registered['success'])) {
-        throw new RuntimeException('Could not register isolated telemetry test generation.');
-    }
+    // Historical synthetic registry fact: it must precede the closed test windows.
+    $stmt = $db->prepare("INSERT INTO op_rh_v2_dispositivo_generaciones (id_dispositivo, device_uuid, device_generation, estado, registrado_at_utc) VALUES (?, ?, ?, 'ACTIVE', '2020-01-01 00:00:00')");
+    $stmt->bind_param('iss', $deviceId, $uuid, $generation);
+    $stmt->execute();
+    $stmt->close();
     $assigned = $service->registrarAsignacionEstacion($db, $deviceId, $stationId, '2020-01-01 00:00:00');
     if (empty($assigned['success'])) {
         throw new RuntimeException('Could not assign isolated telemetry test device.');
@@ -114,6 +115,7 @@ try {
     l2_telemetry_submit($service, $db, $positive, 2, $middle, $healthy);
     l2_telemetry_submit($service, $db, $positive, 3, $windowTo, $healthy);
     $positiveResult = $service->evaluarVentanaNivel2($db, $positiveStation, $windowFrom, $windowTo);
+    echo 'L2T01_RESULT ' . json_encode($positiveResult, JSON_UNESCAPED_SLASHES) . "\n";
     $persisted = $db->prepare('SELECT window_level2_status FROM op_rh_v2_level2_window_evaluations WHERE evaluation_ref = ? LIMIT 1');
     $persisted->bind_param('s', $positiveResult['evaluation_ref']);
     $persisted->execute();

@@ -273,56 +273,87 @@ class IngestaPunchV2Controller {
             'metadata' => $metadata
         );
 
-        $resultado = $servicePunch->registrarPunchEvent($conexion, $datosIngesta);
-        $resultadoStatusCode = $resultado['status_code'] ?? null;
-
-        // Los eventos con tupla Nivel 2 sólo pueden confirmar entrega cuando el sidecar quedó vinculado.
-        if (in_array($resultadoStatusCode, array(201, 200), true) && $hasDeviceGeneration && $hasDeviceSequence) {
-            $idRawPunch = (int)($resultado['id_raw_punch'] ?? $resultado['id'] ?? 0);
-            if ($idRawPunch <= 0) {
-                // Consultar id_raw_punch si no fue retornado directamente
-                $stmtGetId = $conexion->prepare('SELECT id FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo = ? AND event_uuid = ? LIMIT 1');
-                $stmtGetId->bind_param('is', $idDispositivo, $eventUuid);
-                $stmtGetId->execute();
-                $idRawPunch = (int)($stmtGetId->get_result()->fetch_assoc()['id'] ?? 0);
-                $stmtGetId->close();
-            }
-
-            if ($idRawPunch <= 0) {
-                $classBD->desconectarBD($conexion);
-                http_response_code(500);
-                echo json_encode(array(
-                    "code" => 500,
-                    "status" => "INTERNAL_ERROR",
-                    "mensaje" => "No fue posible recuperar el identificador de la marcación para completar Nivel 2."
-                ), JSON_UNESCAPED_UNICODE);
-                return;
-            }
-
-            include_once __DIR__ . "/Level2ServerService.php";
-            $l2Service = new Level2ServerService();
-            $l2Res = $l2Service->procesarSecuenciaNivel2($conexion, $idRawPunch, $idDispositivo, $deviceGeneration, $deviceSequence);
-            if (empty($l2Res['success'])) {
-                $l2Code = (int)($l2Res['code'] ?? 500);
-                if (!in_array($l2Code, array(400, 409, 500), true)) {
-                    $l2Code = 500;
+        $governedTransaction = $hasDeviceGeneration && $hasDeviceSequence;
+        try {
+            if ($governedTransaction) {
+                $conexion->begin_transaction();
+                $generationLock = $conexion->prepare('SELECT id FROM op_rh_v2_dispositivo_generaciones WHERE id_dispositivo = ? AND device_generation = ? FOR UPDATE');
+                $generationLock->bind_param('is', $idDispositivo, $deviceGeneration);
+                $generationLock->execute();
+                $registered = $generationLock->get_result()->fetch_assoc() !== null;
+                $generationLock->close();
+                if (!$registered) {
+                    $conexion->rollback();
+                    $classBD->desconectarBD($conexion);
+                    http_response_code(400);
+                    echo json_encode(array('code'=>400, 'status'=>'INVALID_GENERATION', 'mensaje'=>'La generación enviada no está registrada para este dispositivo.'), JSON_UNESCAPED_UNICODE);
+                    return;
                 }
-                $l2Status = (string)($l2Res['status'] ?? 'INTERNAL_ERROR');
-                $l2Message = $l2Code >= 500
-                    ? 'No fue posible completar el procesamiento de la marcación.'
-                    : (string)($l2Res['error'] ?? 'No fue posible completar el vínculo Nivel 2.');
-                if ($l2Code >= 500) {
-                    $l2Status = 'INTERNAL_ERROR';
-                }
-                $classBD->desconectarBD($conexion);
-                http_response_code($l2Code);
-                echo json_encode(array(
-                    "code" => $l2Code,
-                    "status" => $l2Status,
-                    "mensaje" => $l2Message
-                ), JSON_UNESCAPED_UNICODE);
-                return;
             }
+            $resultado = $servicePunch->registrarPunchEvent($conexion, $datosIngesta);
+            $resultadoStatusCode = $resultado['status_code'] ?? null;
+
+            // Los eventos con tupla Nivel 2 sólo pueden confirmar entrega cuando el sidecar quedó vinculado.
+            if (in_array($resultadoStatusCode, array(201, 200), true) && $hasDeviceGeneration && $hasDeviceSequence) {
+                $idRawPunch = (int)($resultado['id_raw_punch'] ?? $resultado['id_insertado'] ?? $resultado['id'] ?? 0);
+                if ($idRawPunch <= 0) {
+                    // Consultar id_raw_punch si no fue retornado directamente
+                    $stmtGetId = $conexion->prepare('SELECT id FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo = ? AND event_uuid = ? LIMIT 1');
+                    $stmtGetId->bind_param('is', $idDispositivo, $eventUuid);
+                    $stmtGetId->execute();
+                    $idRawPunch = (int)($stmtGetId->get_result()->fetch_assoc()['id'] ?? 0);
+                    $stmtGetId->close();
+                }
+
+                if ($idRawPunch <= 0) {
+                    if ($governedTransaction) $conexion->rollback();
+                    $classBD->desconectarBD($conexion);
+                    http_response_code(500);
+                    echo json_encode(array(
+                        "code" => 500,
+                        "status" => "INTERNAL_ERROR",
+                        "mensaje" => "No fue posible recuperar el identificador de la marcación para completar Nivel 2."
+                    ), JSON_UNESCAPED_UNICODE);
+                    return;
+                }
+
+                include_once __DIR__ . "/Level2ServerService.php";
+                $l2Service = new Level2ServerService();
+                $l2Res = $l2Service->procesarSecuenciaNivel2($conexion, $idRawPunch, $idDispositivo, $deviceGeneration, $deviceSequence);
+                if (empty($l2Res['success'])) {
+                    if ($governedTransaction) $conexion->rollback();
+                    $l2Code = (int)($l2Res['code'] ?? 500);
+                    if (!in_array($l2Code, array(400, 409, 500), true)) {
+                        $l2Code = 500;
+                    }
+                    $l2Status = (string)($l2Res['status'] ?? 'INTERNAL_ERROR');
+                    $l2Message = $l2Code >= 500
+                        ? 'No fue posible completar el procesamiento de la marcación.'
+                        : (string)($l2Res['error'] ?? 'No fue posible completar el vínculo Nivel 2.');
+                    if ($l2Code >= 500) {
+                        $l2Status = 'INTERNAL_ERROR';
+                    }
+                    $classBD->desconectarBD($conexion);
+                    http_response_code($l2Code);
+                    echo json_encode(array(
+                        "code" => $l2Code,
+                        "status" => $l2Status,
+                        "mensaje" => $l2Message
+                    ), JSON_UNESCAPED_UNICODE);
+                    return;
+                }
+            }
+
+            if ($governedTransaction) {
+                if (in_array($resultadoStatusCode, array(200, 201), true)) $conexion->commit();
+                else $conexion->rollback();
+            }
+        } catch (Throwable $e) {
+            if ($governedTransaction) $conexion->rollback();
+            $classBD->desconectarBD($conexion);
+            http_response_code(500);
+            echo json_encode(array('code'=>500, 'status'=>'INTERNAL_ERROR', 'mensaje'=>'No fue posible procesar la marcación.'), JSON_UNESCAPED_UNICODE);
+            return;
         }
 
         if (($resultado['status_code'] ?? null) === 409
