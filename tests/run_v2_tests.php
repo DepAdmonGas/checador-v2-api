@@ -64,6 +64,37 @@ class V2TestSuite {
 
         mysqli_query($this->conexion, "SET FOREIGN_KEY_CHECKS = 1");
 
+        // The bootstrap intentionally contains only the minimum legacy schema.
+        // Build this documented physical-model table only in the guarded,
+        // disposable test database so the V2 rollback test has a legacy object
+        // it must leave untouched. This is a test fixture, not a migration.
+        if (!mysqli_query($this->conexion, "CREATE TABLE IF NOT EXISTS op_rh_personal_asistencia (
+            id INT(11) NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            id_estacion INT(11) NOT NULL,
+            id_personal INT(11) NOT NULL,
+            fecha DATE NOT NULL,
+            hora_entrada TIME NOT NULL,
+            hora_salida TIME NOT NULL,
+            hora_entrada_sensor TIME NOT NULL,
+            hora_salida_sensor TIME NOT NULL,
+            retardo_minutos INT(11) NOT NULL DEFAULT 0,
+            incidencia_dias INT(11) NOT NULL DEFAULT 0,
+            incidencia DOUBLE NOT NULL DEFAULT 0,
+            sd DOUBLE NOT NULL DEFAULT 0
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")) {
+            throw new RuntimeException('Synthetic legacy attendance fixture failed: ' . mysqli_error($this->conexion));
+        }
+
+        // The identity-overlap writer checks both device and canonical worker
+        // rows. Seed every synthetic worker it exercises; no live worker data.
+        if (!mysqli_query($this->conexion, "INSERT IGNORE INTO op_rh_personal
+            (id, no_colaborador, nombre_completo, id_estacion, estado) VALUES
+            (10, 91010, 'Synthetic Worker 10', 1, 1),
+            (20, 91020, 'Synthetic Worker 20', 1, 1),
+            (30, 91030, 'Synthetic Worker 30', 1, 1)")) {
+            throw new RuntimeException('Synthetic worker fixture failed: ' . mysqli_error($this->conexion));
+        }
+
         // Insertar Dispositivo de prueba
         $sqlDisp = "INSERT INTO op_rh_v2_dispositivos (id, uuid_dispositivo, id_estacion, nombre, timezone, estado)
                     VALUES (1, 'DEV-TEST-001', 1, 'Lector Estacion 1', 'America/Mexico_City', 1)";
@@ -198,7 +229,9 @@ class V2TestSuite {
         $datosPunchInvalidTz = array(
             'event_uuid' => 'UUID-PUNCH-INVALID-TZ',
             'id_dispositivo' => 1,
+            'id_estacion_resuelta' => 1,
             'referencia_externa_personal' => '150',
+            'id_personal_resuelto' => 20,
             'source_timestamp_raw' => '2026-09-28 10:00:00',
             'source_timezone_reported' => 'INVALID_TIMEZONE_STRING',
             'effective_timezone' => 'America/Mexico_City',
@@ -206,8 +239,11 @@ class V2TestSuite {
             'ocurrido_at_utc' => '2026-09-28 16:00:00',
             'recibido_at_utc' => '2026-09-28 16:00:05',
             'metodo_captura' => 'BIOMETRIC',
+            'external_event_id' => null,
+            'secuencia_dispositivo' => null,
             'processing_status' => 'RECEIVED',
-            'validation_flags' => array('INVALID_TIMEZONE_REPORTED')
+            'validation_flags' => array('INVALID_TIMEZONE_REPORTED'),
+            'metadata' => array()
         );
         $servicePunch->registrarPunchEvent($this->conexion, $datosPunchInvalidTz);
         $resTzCheck = mysqli_query($this->conexion, "SELECT source_timezone_reported, effective_timezone, timezone_fallback_applied FROM op_rh_v2_marcaciones_crudas WHERE event_uuid = 'UUID-PUNCH-INVALID-TZ'");
@@ -221,14 +257,21 @@ class V2TestSuite {
         $datosPunchOldOffline = array(
             'event_uuid' => 'UUID-PUNCH-OLD-OFFLINE',
             'id_dispositivo' => 1,
+            'id_estacion_resuelta' => 1,
             'referencia_externa_personal' => '150',
             'id_personal_resuelto' => 10,
             'source_timestamp_raw' => '2026-01-15 08:00:00',
+            'source_timezone_reported' => null,
             'effective_timezone' => 'America/Mexico_City',
+            'timezone_fallback_applied' => 0,
             'ocurrido_at_utc' => '2026-01-15 14:00:00',
             'recibido_at_utc' => '2026-09-28 16:00:00',
             'metodo_captura' => 'BIOMETRIC',
-            'processing_status' => 'RECEIVED'
+            'external_event_id' => null,
+            'secuencia_dispositivo' => null,
+            'processing_status' => 'RECEIVED',
+            'validation_flags' => array(),
+            'metadata' => array()
         );
         $resOldPunch = $servicePunch->registrarPunchEvent($this->conexion, $datosPunchOldOffline);
         $this->assert($resOldPunch['status_code'] === 201, "16. Marcación offline antigua es aceptada e ingresada correctamente");

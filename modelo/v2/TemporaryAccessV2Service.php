@@ -43,6 +43,8 @@ class TemporaryAccessV2Service {
             );
         }
 
+        $officialReason = !empty($reason) ? trim($reason) : 'FINGERPRINT_NOT_RECOGNIZED';
+
         mysqli_begin_transaction($conexion);
 
         try {
@@ -78,13 +80,21 @@ class TemporaryAccessV2Service {
 
             // 1. Idempotencia directa por request_uuid del Lector
             $stmtCheckUuid = $conexion->prepare(
-                "SELECT request_uuid, status FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1"
+                "SELECT request_uuid, status, id_dispositivo, id_estacion, referencia_externa_personal,
+                        id_personal_resuelto, reason
+                 FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1"
             );
             $stmtCheckUuid->bind_param("s", $requestUuid);
             $stmtCheckUuid->execute();
             $resCheck = $stmtCheckUuid->get_result();
             if ($existingRow = $resCheck->fetch_assoc()) {
                 $stmtCheckUuid->close();
+                if (!$this->requestContextMatches($existingRow, $idDispositivo, $idEstacionResuelta,
+                    $refExternaPersonal, $idPersonalResuelto, $officialReason)) {
+                    mysqli_rollback($conexion);
+                    return array('success' => false, 'code' => 409, 'status' => 'IDEMPOTENCY_CONFLICT',
+                        'message' => 'El request_uuid ya está asociado a otro contenido o contexto.');
+                }
                 mysqli_commit($conexion);
                 return array(
                     'success' => true,
@@ -131,8 +141,6 @@ class TemporaryAccessV2Service {
 
             $requestedAtUtc = gmdate('Y-m-d H:i:s', $nowTime);
             $requestExpiresAtUtc = gmdate('Y-m-d H:i:s', $expiresTime);
-            $officialReason = !empty($reason) ? trim($reason) : 'FINGERPRINT_NOT_RECOGNIZED';
-
             $stmtIns = $conexion->prepare(
                 "INSERT INTO op_rh_v2_solicitudes_acceso_temporal 
                  (request_uuid, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason, status, requested_at_utc, request_expires_at_utc) 
@@ -155,8 +163,12 @@ class TemporaryAccessV2Service {
                     'mensaje' => 'Solicitud de acceso temporal registrada exitosamente.'
                 )
             );
-        } catch (Exception $e) {
-            mysqli_rollback($conexion);
+        } catch (Throwable $e) {
+            try { mysqli_rollback($conexion); } catch (Throwable $rollbackError) { /* Connection loss already rolled back server-side. */ }
+            if ((int)$e->getCode() === 1062) {
+                return $this->resolveRequestUuidRace($conexion, $requestUuid, $idDispositivo,
+                    $idEstacionResuelta, $refExternaPersonal, $idPersonalResuelto, $officialReason);
+            }
             return array(
                 'success' => false,
                 'code' => 500,
@@ -164,6 +176,178 @@ class TemporaryAccessV2Service {
                 'message' => 'Error transaccional al registrar solicitud.'
             );
         }
+    }
+
+    /**
+     * Called only while the caller's transaction is open. The UNIQUE
+     * successful_validation_uuid index selects and locks one authorization row.
+     * New authorizations bind through the explicit state/UUID columns; legacy
+     * rows are eligible only for an exact retry already present in raw storage.
+     */
+    public function validatePunchBinding($conexion, string $requestUuid, string $validationUuid,
+        string $eventUuid, int $idDispositivo, int $idEstacion, string $referenciaExterna,
+        ?int $idPersonalResuelto): array {
+        $transaction = $conexion->query('SELECT @@in_transaction AS active')->fetch_assoc();
+        if ((int)($transaction['active'] ?? 0) !== 1) {
+            throw new RuntimeException('TEMPORARY_PUNCH_TRANSACTION_REQUIRED');
+        }
+        if ($idPersonalResuelto === null || $idPersonalResuelto <= 0) {
+            return array('success' => false, 'code' => 403, 'status' => 'TEMPORARY_ACCESS_DENIED');
+        }
+
+        $stmt = $conexion->prepare(
+            "SELECT request_uuid, successful_validation_uuid, punch_binding_state,
+                    linked_punch_event_uuid, id_dispositivo, id_estacion,
+                    referencia_externa_personal, id_personal_resuelto, status, used_at_utc
+             FROM op_rh_v2_solicitudes_acceso_temporal
+             WHERE successful_validation_uuid = ? LIMIT 1 FOR UPDATE"
+        );
+        $stmt->bind_param('s', $validationUuid);
+        $stmt->execute();
+        $authorization = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        $authorized = $authorization !== null
+            && $authorization['status'] === 'USED'
+            && $authorization['used_at_utc'] !== null
+            && hash_equals((string)$authorization['request_uuid'], $requestUuid)
+            && hash_equals((string)$authorization['successful_validation_uuid'], $validationUuid)
+            && (int)$authorization['id_dispositivo'] === $idDispositivo
+            && (int)$authorization['id_estacion'] === $idEstacion
+            && (int)$authorization['id_personal_resuelto'] === $idPersonalResuelto
+            && hash_equals((string)$authorization['referencia_externa_personal'], $referenciaExterna);
+        if (!$authorized) {
+            return array('success' => false, 'code' => 403, 'status' => 'TEMPORARY_ACCESS_DENIED');
+        }
+
+        $bindingState = (string)($authorization['punch_binding_state'] ?? '');
+        $linkedEventUuid = $authorization['linked_punch_event_uuid'];
+        if ($bindingState === 'PENDING' && $linkedEventUuid === null) {
+            // State corruption or a partial write must never be repaired by
+            // allowing a second raw row. A normal first delivery has no row for
+            // this (device,event_uuid) pair yet.
+            if ($this->loadBoundRawEvent($conexion, $idDispositivo, $eventUuid) !== null) {
+                return array('success' => false, 'code' => 409, 'status' => 'TEMPORARY_ACCESS_ALREADY_USED');
+            }
+            return array('success' => true, 'code' => 200, 'status' => 'AUTHORIZED',
+                'replay' => false, 'requires_link' => true);
+        }
+
+        if ($bindingState === 'LINKED' && is_string($linkedEventUuid) && $linkedEventUuid !== '') {
+            if (!hash_equals($linkedEventUuid, $eventUuid)) {
+                return array('success' => false, 'code' => 409, 'status' => 'TEMPORARY_ACCESS_ALREADY_USED');
+            }
+            $bound = $this->loadBoundRawEvent($conexion, $idDispositivo, $eventUuid);
+            if (!$this->rawEventMatchesTemporaryAuthorization($bound, $requestUuid, $validationUuid,
+                $eventUuid, $idDispositivo, $idEstacion, $referenciaExterna, $idPersonalResuelto)) {
+                return array('success' => false, 'code' => 409, 'status' => 'TEMPORARY_ACCESS_ALREADY_USED');
+            }
+            return array('success' => true, 'code' => 200, 'status' => 'AUTHORIZED',
+                'replay' => true, 'requires_link' => false);
+        }
+
+        if ($bindingState === 'LEGACY_REVIEW' && $linkedEventUuid === null) {
+            // Preserve only an exact already-persisted historical retry. Never
+            // treat an unlinked historical USED authorization as new capacity.
+            $bound = $this->loadBoundRawEvent($conexion, $idDispositivo, $eventUuid);
+            if ($this->rawEventMatchesTemporaryAuthorization($bound, $requestUuid, $validationUuid,
+                $eventUuid, $idDispositivo, $idEstacion, $referenciaExterna, $idPersonalResuelto)) {
+                return array('success' => true, 'code' => 200, 'status' => 'AUTHORIZED',
+                    'replay' => true, 'requires_link' => false);
+            }
+        }
+
+        return array('success' => false, 'code' => 403, 'status' => 'TEMPORARY_ACCESS_DENIED');
+    }
+
+    /** Complete the binding after raw event and optional Level 2 sidecar writes. */
+    public function linkPunchEvent($conexion, string $requestUuid, string $validationUuid,
+        string $eventUuid, int $idDispositivo, int $idEstacion, string $referenciaExterna,
+        int $idPersonalResuelto): bool {
+        $transaction = $conexion->query('SELECT @@in_transaction AS active')->fetch_assoc();
+        if ((int)($transaction['active'] ?? 0) !== 1) {
+            throw new RuntimeException('TEMPORARY_PUNCH_TRANSACTION_REQUIRED');
+        }
+        $stmt = $conexion->prepare(
+            "UPDATE op_rh_v2_solicitudes_acceso_temporal
+             SET punch_binding_state = 'LINKED', linked_punch_event_uuid = ?
+             WHERE request_uuid = ? AND successful_validation_uuid = ?
+               AND id_dispositivo = ? AND id_estacion = ?
+               AND referencia_externa_personal = ? AND id_personal_resuelto = ?
+               AND status = 'USED' AND punch_binding_state = 'PENDING'
+               AND linked_punch_event_uuid IS NULL"
+        );
+        $stmt->bind_param('sssiisi', $eventUuid, $requestUuid, $validationUuid,
+            $idDispositivo, $idEstacion, $referenciaExterna, $idPersonalResuelto);
+        $stmt->execute();
+        $updated = $stmt->affected_rows === 1;
+        $stmt->close();
+        return $updated;
+    }
+
+    private function loadBoundRawEvent($conexion, int $idDispositivo, string $eventUuid): ?array {
+        $stmt = $conexion->prepare(
+            "SELECT event_uuid, id_dispositivo, id_estacion_resuelta,
+                    referencia_externa_personal, id_personal_resuelto, metadata_json
+             FROM op_rh_v2_marcaciones_crudas
+             WHERE id_dispositivo = ? AND event_uuid = ? LIMIT 1 FOR UPDATE"
+        );
+        $stmt->bind_param('is', $idDispositivo, $eventUuid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        return $row ?: null;
+    }
+
+    private function rawEventMatchesTemporaryAuthorization(?array $rawEvent, string $requestUuid,
+        string $validationUuid, string $eventUuid, int $idDispositivo, int $idEstacion,
+        string $referenciaExterna, int $idPersonalResuelto): bool {
+        if ($rawEvent === null || !is_string($rawEvent['metadata_json'] ?? null)) return false;
+        $metadata = json_decode($rawEvent['metadata_json'], true);
+        return is_array($metadata)
+            && hash_equals((string)$rawEvent['event_uuid'], $eventUuid)
+            && (int)$rawEvent['id_dispositivo'] === $idDispositivo
+            && (int)$rawEvent['id_estacion_resuelta'] === $idEstacion
+            && (int)$rawEvent['id_personal_resuelto'] === $idPersonalResuelto
+            && hash_equals((string)$rawEvent['referencia_externa_personal'], $referenciaExterna)
+            && is_string($metadata['request_uuid'] ?? null)
+            && hash_equals($metadata['request_uuid'], $requestUuid)
+            && is_string($metadata['validation_uuid'] ?? null)
+            && hash_equals($metadata['validation_uuid'], $validationUuid);
+    }
+
+    private function requestContextMatches(array $row, int $deviceId, int $stationId,
+        string $externalReference, int $workerId, string $reason): bool {
+        return (int)$row['id_dispositivo'] === $deviceId
+            && (int)$row['id_estacion'] === $stationId
+            && (int)$row['id_personal_resuelto'] === $workerId
+            && hash_equals((string)$row['referencia_externa_personal'], $externalReference)
+            && hash_equals((string)$row['reason'], $reason);
+    }
+
+    private function resolveRequestUuidRace($conexion, string $requestUuid, int $deviceId, int $stationId,
+        string $externalReference, int $workerId, string $reason): array {
+        try {
+            $stmt = $conexion->prepare(
+                'SELECT request_uuid, status, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1'
+            );
+            $stmt->bind_param('s', $requestUuid);
+            $stmt->execute();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if ($row && $this->requestContextMatches($row, $deviceId, $stationId, $externalReference, $workerId, $reason)) {
+                return array('success' => true, 'code' => 201, 'data' => array(
+                    'code' => 201, 'status' => 'REQUEST_ACCEPTED', 'request_uuid' => $requestUuid,
+                    'request_status' => $row['status'], 'mensaje' => 'Solicitud previa recuperada por idempotencia request_uuid.'
+                ));
+            }
+            if ($row) return array('success' => false, 'code' => 409, 'status' => 'IDEMPOTENCY_CONFLICT',
+                'message' => 'El request_uuid ya está asociado a otro contenido o contexto.');
+        } catch (Throwable $ignored) {
+            // Preserve the generic failure response if readback itself is unavailable.
+        }
+        return array('success' => false, 'code' => 500, 'status' => 'INTERNAL_ERROR',
+            'message' => 'Error transaccional al registrar solicitud.');
     }
 
     /**
@@ -481,7 +665,7 @@ class TemporaryAccessV2Service {
             // Lost ACK is idempotent only for the original device, station, worker, external identity, and PIN.
             $stmtAck = $conexion->prepare(
                 "SELECT request_uuid, id_dispositivo, id_estacion, referencia_externa_personal,
-                        id_personal_resuelto, pin_hash
+                        id_personal_resuelto, pin_hash, punch_binding_state, linked_punch_event_uuid
                  FROM op_rh_v2_solicitudes_acceso_temporal
                  WHERE successful_validation_uuid = ? AND status = 'USED' LIMIT 1 FOR UPDATE"
             );
@@ -497,6 +681,16 @@ class TemporaryAccessV2Service {
                 if (!$sameContext || !password_verify($temporaryPin, (string)$rowAck['pin_hash'])) {
                     mysqli_rollback($conexion);
                     return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'La validación ya fue consumida para otra solicitud o contexto.');
+                }
+                $ackState = (string)($rowAck['punch_binding_state'] ?? '');
+                $ackLink = $rowAck['linked_punch_event_uuid'];
+                $ackStateConsistent = ($ackState === 'LEGACY_REVIEW' && $ackLink === null)
+                    || ($ackState === 'PENDING' && $ackLink === null)
+                    || ($ackState === 'LINKED' && is_string($ackLink) && $ackLink !== '');
+                if (!$ackStateConsistent) {
+                    mysqli_rollback($conexion);
+                    return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED',
+                        'mensaje' => 'La validación ya fue consumida y requiere revisión.');
                 }
                 mysqli_commit($conexion);
                 return array(
@@ -550,8 +744,10 @@ class TemporaryAccessV2Service {
                 // Conditional transition is the final single-use guard in addition to row/device locks.
                 $stmtUse = $conexion->prepare(
                     "UPDATE op_rh_v2_solicitudes_acceso_temporal
-                     SET status = 'USED', successful_validation_uuid = ?, used_at_utc = UTC_TIMESTAMP(6)
+                     SET status = 'USED', successful_validation_uuid = ?, used_at_utc = UTC_TIMESTAMP(6),
+                         punch_binding_state = 'PENDING', linked_punch_event_uuid = NULL
                      WHERE id = ? AND status = 'AUTHORIZED' AND successful_validation_uuid IS NULL
+                       AND punch_binding_state = 'LEGACY_REVIEW' AND linked_punch_event_uuid IS NULL
                        AND pin_expires_at_utc > UTC_TIMESTAMP(6)"
                 );
                 $stmtUse->bind_param('si', $validationUuid, $rowCandidate['id']);

@@ -3,6 +3,7 @@ include_once __DIR__ . "/../BD.php";
 include_once __DIR__ . "/DispositivoV2.php";
 include_once __DIR__ . "/PunchEventV2.php";
 include_once __DIR__ . "/EventUuidLengthValidator.php";
+include_once __DIR__ . "/TemporaryAccessV2Service.php";
 
 class IngestaPunchV2Controller {
 
@@ -66,8 +67,9 @@ class IngestaPunchV2Controller {
 
         $inputRaw = file_get_contents('php://input');
         $body = json_decode($inputRaw, true);
+        $bodyObject = json_decode($inputRaw);
 
-        if (!$body || !is_array($body)) {
+        if (!$body || !is_array($body) || !is_object($bodyObject)) {
             $classBD->desconectarBD($conexion);
             http_response_code(400);
             echo json_encode(array(
@@ -121,6 +123,54 @@ class IngestaPunchV2Controller {
         $rawDeviceSequence = $hasDeviceSequence ? $body['device_sequence'] : null;
         $deviceSequence = null;
         $metadata = isset($body['metadata']) && is_array($body['metadata']) ? $body['metadata'] : array();
+        $temporaryCodeEvent = $captureMethod === 'TEMPORARY_CODE';
+        $temporaryAccessService = null;
+
+        // The ingestion contract defines metadata as an optional JSON object.
+        // Do not silently turn a supplied scalar/list/null into an empty object.
+        if (property_exists($bodyObject, 'metadata') && !($bodyObject->metadata instanceof stdClass)) {
+            $classBD->desconectarBD($conexion);
+            http_response_code(400);
+            echo json_encode(array('code' => 400, 'status' => 'INVALID_METADATA',
+                'mensaje' => 'metadata debe ser un objeto JSON.'), JSON_UNESCAPED_UNICODE);
+            return;
+        }
+
+        // Sensitive values are forbidden regardless of capture method. The
+        // temporary correlation IDs are reserved for TEMPORARY_CODE only.
+        if ($this->metadataContainsSensitiveMaterial($metadata)) {
+            $classBD->desconectarBD($conexion);
+            http_response_code(400);
+            echo json_encode(array('code' => 400, 'status' => 'SENSITIVE_METADATA_FORBIDDEN',
+                'mensaje' => 'metadata contiene un campo sensible no permitido.'), JSON_UNESCAPED_UNICODE);
+            return;
+        }
+        if (!$temporaryCodeEvent && $this->metadataContainsTemporaryAccessIds($metadata)) {
+            $classBD->desconectarBD($conexion);
+            http_response_code(400);
+            echo json_encode(array('code' => 400, 'status' => 'TEMPORARY_ACCESS_METADATA_METHOD_MISMATCH',
+                'mensaje' => 'request_uuid y validation_uuid solo se permiten con TEMPORARY_CODE.'), JSON_UNESCAPED_UNICODE);
+            return;
+        }
+
+        if ($temporaryCodeEvent) {
+            $requestUuid = $metadata['request_uuid'] ?? null;
+            $validationUuid = $metadata['validation_uuid'] ?? null;
+            if ($this->metadataContainsNestedTemporaryAccessIds($metadata)) {
+                $classBD->desconectarBD($conexion);
+                http_response_code(400);
+                echo json_encode(array('code' => 400, 'status' => 'INVALID_TEMPORARY_ACCESS_METADATA',
+                    'mensaje' => 'Los identificadores de acceso temporal deben estar en el nivel superior de metadata.'), JSON_UNESCAPED_UNICODE);
+                return;
+            }
+            if (!$this->isUuidV4($requestUuid) || !$this->isUuidV4($validationUuid)) {
+                $classBD->desconectarBD($conexion);
+                http_response_code(400);
+                echo json_encode(array('code' => 400, 'status' => 'INVALID_TEMPORARY_ACCESS_METADATA',
+                    'mensaje' => 'Una marcación TEMPORARY_CODE requiere request_uuid y validation_uuid UUIDv4.'), JSON_UNESCAPED_UNICODE);
+                return;
+            }
+        }
 
         if (empty($eventUuid) || empty($externalWorkerRef) || empty($sourceTimestampRaw)) {
             $classBD->desconectarBD($conexion);
@@ -274,9 +324,15 @@ class IngestaPunchV2Controller {
         );
 
         $governedTransaction = $hasDeviceGeneration && $hasDeviceSequence;
+        $transactionRequired = $governedTransaction || $temporaryCodeEvent;
+        $transactionOpen = false;
+        $temporaryBinding = null;
         try {
-            if ($governedTransaction) {
+            if ($transactionRequired) {
                 $conexion->begin_transaction();
+                $transactionOpen = true;
+            }
+            if ($governedTransaction) {
                 $generationLock = $conexion->prepare('SELECT id FROM op_rh_v2_dispositivo_generaciones WHERE id_dispositivo = ? AND device_generation = ? FOR UPDATE');
                 $generationLock->bind_param('is', $idDispositivo, $deviceGeneration);
                 $generationLock->execute();
@@ -289,6 +345,33 @@ class IngestaPunchV2Controller {
                     echo json_encode(array('code'=>400, 'status'=>'INVALID_GENERATION', 'mensaje'=>'La generación enviada no está registrada para este dispositivo.'), JSON_UNESCAPED_UNICODE);
                     return;
                 }
+            }
+
+            if ($temporaryCodeEvent) {
+                $temporaryAccessService = new TemporaryAccessV2Service();
+                $binding = $temporaryAccessService->validatePunchBinding(
+                    $conexion,
+                    (string)$metadata['request_uuid'],
+                    (string)$metadata['validation_uuid'],
+                    (string)$eventUuid,
+                    $idDispositivo,
+                    (int)$idEstacionResuelta,
+                    (string)$externalWorkerRef,
+                    $idPersonalResuelto === null ? null : (int)$idPersonalResuelto
+                );
+                if (empty($binding['success'])) {
+                    $conexion->rollback();
+                    $classBD->desconectarBD($conexion);
+                    $bindingCode = (int)($binding['code'] ?? 403);
+                    http_response_code($bindingCode);
+                    echo json_encode(array('code' => $bindingCode,
+                        'status' => $binding['status'] ?? 'TEMPORARY_ACCESS_DENIED',
+                        'mensaje' => $bindingCode === 409
+                            ? 'La autorización temporal ya está vinculada a otra marcación.'
+                            : 'La autorización temporal no corresponde a este dispositivo, estación o colaborador.'), JSON_UNESCAPED_UNICODE);
+                    return;
+                }
+                $temporaryBinding = $binding;
             }
             $resultado = $servicePunch->registrarPunchEvent($conexion, $datosIngesta);
             $resultadoStatusCode = $resultado['status_code'] ?? null;
@@ -306,7 +389,7 @@ class IngestaPunchV2Controller {
                 }
 
                 if ($idRawPunch <= 0) {
-                    if ($governedTransaction) $conexion->rollback();
+                    if ($transactionRequired) $conexion->rollback();
                     $classBD->desconectarBD($conexion);
                     http_response_code(500);
                     echo json_encode(array(
@@ -321,7 +404,7 @@ class IngestaPunchV2Controller {
                 $l2Service = new Level2ServerService();
                 $l2Res = $l2Service->procesarSecuenciaNivel2($conexion, $idRawPunch, $idDispositivo, $deviceGeneration, $deviceSequence);
                 if (empty($l2Res['success'])) {
-                    if ($governedTransaction) $conexion->rollback();
+                    if ($transactionRequired) $conexion->rollback();
                     $l2Code = (int)($l2Res['code'] ?? 500);
                     if (!in_array($l2Code, array(400, 409, 500), true)) {
                         $l2Code = 500;
@@ -344,12 +427,34 @@ class IngestaPunchV2Controller {
                 }
             }
 
-            if ($governedTransaction) {
+            // Link the authorization only after the raw event and its optional
+            // Level 2 sidecar have succeeded, in this same transaction.
+            if ($temporaryCodeEvent && in_array($resultadoStatusCode, array(200, 201), true)
+                && !empty($temporaryBinding['requires_link'])) {
+                $linked = $temporaryAccessService->linkPunchEvent(
+                    $conexion,
+                    (string)$metadata['request_uuid'],
+                    (string)$metadata['validation_uuid'],
+                    (string)$eventUuid,
+                    $idDispositivo,
+                    (int)$idEstacionResuelta,
+                    (string)$externalWorkerRef,
+                    (int)$idPersonalResuelto
+                );
+                if (!$linked) {
+                    throw new RuntimeException('TEMPORARY_PUNCH_BINDING_UPDATE_FAILED');
+                }
+            }
+
+            if ($transactionRequired) {
                 if (in_array($resultadoStatusCode, array(200, 201), true)) $conexion->commit();
                 else $conexion->rollback();
+                $transactionOpen = false;
             }
         } catch (Throwable $e) {
-            if ($governedTransaction) $conexion->rollback();
+            if ($transactionOpen) {
+                try { $conexion->rollback(); } catch (Throwable $rollbackError) { /* Connection loss already rolled back server-side. */ }
+            }
             $classBD->desconectarBD($conexion);
             http_response_code(500);
             echo json_encode(array('code'=>500, 'status'=>'INTERNAL_ERROR', 'mensaje'=>'No fue posible procesar la marcación.'), JSON_UNESCAPED_UNICODE);
@@ -399,4 +504,52 @@ class IngestaPunchV2Controller {
             "validation_flags" => $validationFlags
         ), JSON_UNESCAPED_UNICODE);
     }
+
+    private function isUuidV4($value): bool {
+        return is_string($value)
+            && preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/iD', $value) === 1;
+    }
+
+    private function metadataContainsSensitiveMaterial(array $metadata): bool {
+        foreach ($metadata as $key => $value) {
+            if (is_string($key)) {
+                $normalizedKey = strtolower((string)preg_replace('/[^a-zA-Z0-9]/', '', $key));
+                $isKnownNonSecretCredentialIdentifier = in_array($normalizedKey,
+                    array('credentialkey', 'credentialid', 'credentialidentifier', 'credentialversion', 'credentialstatus'), true);
+                $sensitiveName = strpos($normalizedKey, 'pin') !== false
+                    || preg_match('/password|passphrase|secret|token|authorization|privatekey|apikey|temporarycode|accesscode/', $normalizedKey) === 1
+                    || (strpos($normalizedKey, 'credential') !== false && !$isKnownNonSecretCredentialIdentifier);
+                if ($sensitiveName) return true;
+            }
+            if (is_array($value) && $this->metadataContainsSensitiveMaterial($value)) return true;
+        }
+        return false;
+    }
+
+    private function metadataContainsTemporaryAccessIds(array $metadata): bool {
+        foreach ($metadata as $key => $value) {
+            if (is_string($key)) {
+                $normalizedKey = strtolower((string)preg_replace('/[^a-zA-Z0-9]/', '', $key));
+                if (in_array($normalizedKey, array('requestuuid', 'validationuuid', 'successfulvalidationuuid'), true)) {
+                    return true;
+                }
+            }
+            if (is_array($value) && $this->metadataContainsTemporaryAccessIds($value)) return true;
+        }
+        return false;
+    }
+
+    private function metadataContainsNestedTemporaryAccessIds(array $metadata, bool $rootLevel = true): bool {
+        foreach ($metadata as $key => $value) {
+            if (!$rootLevel && is_string($key)) {
+                $normalizedKey = strtolower((string)preg_replace('/[^a-zA-Z0-9]/', '', $key));
+                if (in_array($normalizedKey, array('requestuuid', 'validationuuid', 'successfulvalidationuuid'), true)) {
+                    return true;
+                }
+            }
+            if (is_array($value) && $this->metadataContainsNestedTemporaryAccessIds($value, false)) return true;
+        }
+        return false;
+    }
+
 }

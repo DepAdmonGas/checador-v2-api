@@ -48,6 +48,7 @@ class TemporaryAccessV2StrictTestSuite {
 
         $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_09_28_000001_create_v2_raw_punch_tables.sql');
         $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_10_01_000001_create_v2_temporary_access_tables.sql');
+        $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_11_30_000001_add_v2_temporary_access_punch_binding.sql');
         mysqli_query($this->conexion, "SET FOREIGN_KEY_CHECKS = 1");
 
         // Dispositivo Estación 1
@@ -84,7 +85,7 @@ class TemporaryAccessV2StrictTestSuite {
         mysqli_query($this->conexion, "INSERT IGNORE INTO op_rh_personal (id, no_colaborador, nombre_completo, id_estacion) VALUES (40, 150, 'Juan Perez Estacion 2 Test', 2)");
 
         // Usuario Portal3 sintético ID 99 con estatus=0 (activo) para validación de tokens en tests
-        mysqli_query($this->conexion, "INSERT IGNORE INTO tb_usuarios (id, nombre, usuario, estatus) VALUES (99, 'Supervisor Test 99', 'super99', 0)");
+        mysqli_query($this->conexion, "INSERT IGNORE INTO tb_usuarios (id, usuario, estatus) VALUES (99, 'super99', 0)");
 
         // ACL fixtures are confined to the disposable database guarded by test_bootstrap_guard.php.
         $aclDdl = [
