@@ -20,6 +20,7 @@ require_once __DIR__ . '/../shift/WorkplaceTimezoneAuthorityService.php';
 require_once __DIR__ . '/JourneyPairingService.php';
 require_once __DIR__ . '/JourneyCalculationService.php';
 require_once __DIR__ . '/JourneySharedExecutionService.php';
+require_once __DIR__ . '/JourneyV11OperationalContext.php';
 
 use modelo\v2\journey\JourneyCalculationService;
 
@@ -262,6 +263,30 @@ class JourneyEvaluationV2Controller
                     'evaluated_raw_events' => null
                 ]
             ], 200);
+            return;
+        }
+
+        // A V1.1 request cannot persist through the HTTP boundary while the
+        // canonical writer gate is closed. Resolve the effective policy and
+        // reject before Level 2 can append an evaluation unrelated to an
+        // executable J1/J2 request. Historical V1.0 (no V1.1 policy) keeps
+        // its existing on-demand path.
+        try {
+            $effectivePolicy = (new JourneyV11OperationalContext($conexion, $auth))
+                ->policy($idEstacion, $fechaLocal);
+        } catch (Throwable $e) {
+            $classBD->desconectarBD($conexion);
+            $this->sendJsonError('SERVER_ERROR', 'Error interno al resolver la política efectiva de jornada.', 500);
+            return;
+        }
+
+        if ($effectivePolicy !== null && !JourneyPairingService::v11PersistenceEnabled()) {
+            $classBD->desconectarBD($conexion);
+            $this->sendJsonError(
+                'J1_V11_HTTP_PERSISTENCE_DISABLED',
+                'La evaluación HTTP de jornadas con política J1 V1.1 no está habilitada.',
+                409
+            );
             return;
         }
 

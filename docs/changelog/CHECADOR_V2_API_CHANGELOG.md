@@ -66,6 +66,13 @@
 
 # CHECADOR V2 API — CHANGELOG
 
+## 2026-11-30 — HTTP Journey V1.1 gate preflight
+- **Activity:** `API_HTTP_JOURNEY_PREFLIGHT_FINAL_FIX`; owner-approved HTTP behavior for `POST /api/v2/journeys/evaluate`.
+- **Correction:** After authentication, authorization, effective schedule/policy resolution, and non-evaluable schedule handling, the controller checks the existing effective V1.1 policy resolver and canonical V1.1 persistence gate before Level 2 evaluation. A V1.1 request rejected by the closed HTTP gate now returns HTTP 409 `J1_V11_HTTP_PERSISTENCE_DISABLED` without creating Level 2 evaluations or journey/J1/J2 rows. Existing history is append-only and untouched.
+- **Compatibility:** Historical V1.0 schedules retain the existing HTTP evaluation path; `UNSCHEDULED`/`UNKNOWN`, authentication and authorization responses remain unchanged. The CLI-only V1.1 persistence gate is unchanged. Architecture Freeze and frozen contracts were not edited; owner-approved clarification is recorded in `docs/v2/CHECADOR_V2_JOURNEY_HTTP_V11_GATE_CLARIFICATION_ADDENDUM_V1.0.md`.
+- **Validation:** Focused F05 HTTP checks use isolated synthetic MariaDB and loopback HTTP; repeated authorized V1.1 rejection compares full database snapshots, and a historical V1.0 request verifies the existing successful path. Batch Level 2 regressions, PHP lint, and `git diff --check` are run for this change. No operational database, deployment, commit, or push.
+- **Files:** `modelo/v2/journey/JourneyEvaluationV2Controller.php`, `tests/v2_level2_f05_http_comodines_tests.php`, this changelog, and the versioned clarification addendum.
+
 ## 2026-11-23 — Validate positive integer Level 2 device sequence
 - **Activity:** `API_L2_DEVICE_SEQUENCE_VALIDATION_FIX` against the inspected `origin/work` baseline `8e7e6488ce5180526c9a50eb721f10684505e37b`; no branch switch, commit, or push.
 - **Root cause and correction:** `IngestaPunchV2Controller` cast `device_sequence` to integer before validating it, allowing invalid JSON types, zero, negative values, and overflow conversion. It now accepts only a JSON integer greater than or equal to 1 and returns HTTP 400 `BAD_REQUEST` before raw persistence otherwise. Numeric strings are rejected, consistent with the Level 2 Lector contract's `integer` type.
