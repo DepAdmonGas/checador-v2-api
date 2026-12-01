@@ -8,6 +8,107 @@ function journeyBatchTarget(mysqli $db,int $worker,int $station,string $date): s
     return (new ScheduleResolutionService($db))->resolveSchedule($worker,$station,$date)['estado_jornada']??'UNKNOWN';
 }
 
+/**
+ * DAY_OFF is an explicit rest-day fact, not a scheduled shift to manufacture.
+ * Return a terminal batch disposition only when no unaccounted physical event
+ * or unfinished historical J1/J2 work remains. All reads use the historical
+ * workplace timezone and the canonical physical-station resolver.
+ */
+function journeyBatchDayOffDisposition(mysqli $db,int $worker,int $station,string $date): array {
+    require_once __DIR__.'/../modelo/v2/shift/WorkplaceTimezoneAuthorityService.php';
+    require_once __DIR__.'/../modelo/v2/WorkplacePhysicalStationResolver.php';
+
+    $shifts=journeyBatchRows($db,
+        'SELECT id,tipo_jornada,timezone_local FROM op_rh_v2_jornadas_programadas WHERE id_personal=? AND id_estacion=? AND fecha_jornada_local=? ORDER BY id DESC LIMIT 2',
+        'iis',[$worker,$station,$date]);
+    if (count($shifts)>1) throw new RuntimeException('BATCH_DAY_OFF_SHIFT_AMBIGUOUS');
+    $shift=$shifts[0]??null;
+    if ($shift!==null && ($shift['tipo_jornada']??null)!=='DAY_OFF') throw new RuntimeException('BATCH_DAY_OFF_TARGET_CHANGED');
+
+    $timezone=$shift!==null?(string)($shift['timezone_local']??''):(new WorkplaceTimezoneAuthorityService($db))->resolve($station,$date);
+    $authority=new WorkplaceTimezoneAuthorityService($db);
+    if (!$authority->isCanonicalIana($timezone)) throw new RuntimeException('BATCH_DAY_OFF_TIMEZONE_UNRESOLVED');
+    $localStart=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$date.' 00:00:00',new DateTimeZone($timezone));
+    if (!$localStart||$localStart->format('Y-m-d H:i:s')!==$date.' 00:00:00') throw new RuntimeException('BATCH_DAY_OFF_TIMEZONE_UNRESOLVED');
+    $localEnd=$localStart->modify('+1 day');
+    $utc=new DateTimeZone('UTC');
+    $from=$localStart->setTimezone($utc)->format('Y-m-d H:i:s');
+    $to=$localEnd->setTimezone($utc)->format('Y-m-d H:i:s');
+    $physical=WorkplacePhysicalStationResolver::resolve($db,$station);
+    if ($physical===null) throw new RuntimeException('BATCH_DAY_OFF_STATION_UNRESOLVED');
+
+    // Station-null events are included as ambiguous evidence rather than
+    // allowing a no-work skip when their physical origin cannot be resolved.
+    $punches=journeyBatchRows($db,
+        "SELECT m.id,m.id_estacion_resuelta,
+                CASE WHEN EXISTS (SELECT 1 FROM op_rh_v2_pareos_marcaciones_asociadas a WHERE a.id_marcacion_cruda=m.id)
+                       OR EXISTS (SELECT 1 FROM op_rh_v2_pareos_segmentos s WHERE s.id_marcacion_entrada=m.id OR s.id_marcacion_salida=m.id)
+                     THEN 1 ELSE 0 END AS already_associated,
+                CASE WHEN EXISTS (
+                       SELECT 1 FROM op_rh_v2_pareos_marcaciones_asociadas a
+                       JOIN op_rh_v2_pareos_jornada p ON p.id=a.id_pareo_jornada
+                       JOIN op_rh_v2_jornadas_programadas j ON j.id=p.id_jornada_programada
+                       WHERE a.id_marcacion_cruda=m.id AND j.tipo_jornada='SCHEDULED'
+                     ) OR EXISTS (
+                       SELECT 1 FROM op_rh_v2_pareos_segmentos s
+                       JOIN op_rh_v2_pareos_jornada p ON p.id=s.id_pareo_jornada
+                       JOIN op_rh_v2_jornadas_programadas j ON j.id=p.id_jornada_programada
+                       WHERE (s.id_marcacion_entrada=m.id OR s.id_marcacion_salida=m.id) AND j.tipo_jornada='SCHEDULED'
+                     ) THEN 1 ELSE 0 END AS scheduled_association
+         FROM op_rh_v2_marcaciones_crudas m
+         WHERE m.id_personal_resuelto=? AND m.ocurrido_at_utc>=? AND m.ocurrido_at_utc<?
+           AND (m.id_estacion_resuelta=? OR m.id_estacion_resuelta IS NULL)
+         ORDER BY m.ocurrido_at_utc,m.id",
+        'issi',[$worker,$from,$to,$physical]);
+    $unknownTime=journeyBatchRows($db,
+        'SELECT COUNT(*) AS total FROM op_rh_v2_marcaciones_crudas WHERE id_personal_resuelto=? AND ocurrido_at_utc IS NULL AND (id_estacion_resuelta=? OR id_estacion_resuelta IS NULL)',
+        'ii',[$worker,$physical]);
+    $unresolvedTime=(int)($unknownTime[0]['total']??0);
+    $unassociated=0; $scheduledAssociated=0;
+    foreach ($punches as $punch) {
+        if ((int)$punch['already_associated']!==1) $unassociated++;
+        if ((int)$punch['scheduled_association']===1) $scheduledAssociated++;
+    }
+
+    $latestPair=null; $pairCount=0; $calculationCount=0;
+    if ($shift!==null) {
+        $counts=journeyBatchRows($db,
+            'SELECT COUNT(*) AS pair_count FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=?',
+            'i',[(int)$shift['id']]);
+        $pairCount=(int)($counts[0]['pair_count']??0);
+        $calcCounts=journeyBatchRows($db,
+            'SELECT COUNT(*) AS calculation_count FROM op_rh_v2_calculos_jornada WHERE id_jornada_programada=?',
+            'i',[(int)$shift['id']]);
+        $calculationCount=(int)($calcCounts[0]['calculation_count']??0);
+        $latest=journeyBatchRows($db,
+            'SELECT p.id,p.revision_numero,EXISTS(SELECT 1 FROM op_rh_v2_calculos_jornada c WHERE c.id_pareo_jornada=p.id) AS has_j2 FROM op_rh_v2_pareos_jornada p WHERE p.id_jornada_programada=? ORDER BY p.revision_numero DESC,p.id DESC LIMIT 1',
+            'i',[(int)$shift['id']]);
+        $latestPair=$latest[0]??null;
+    }
+
+    $detail=[
+        'timezone'=>$timezone,'local_date'=>$date,'from_utc_inclusive'=>$from,'to_utc_exclusive'=>$to,
+        'physical_station'=>$physical,'raw_punch_count'=>count($punches),'unassociated_punch_count'=>$unassociated,
+        'already_associated_to_scheduled_shift_count'=>$scheduledAssociated,
+        'unresolved_timestamp_count'=>$unresolvedTime,'shift_id'=>$shift===null?null:(int)$shift['id'],
+        'j1_revision_count'=>$pairCount,'j2_calculation_count'=>$calculationCount,
+        'latest_j1_id'=>$latestPair===null?null:(int)$latestPair['id'],
+        'latest_j1_revision'=>$latestPair===null?null:(int)$latestPair['revision_numero'],
+        'latest_j1_has_j2'=>$latestPair===null?null:(bool)$latestPair['has_j2'],
+        'pending_administrative_review'=>$unresolvedTime>0||count($punches)>$scheduledAssociated
+    ];
+
+    $base=['schedule_status'=>'DAY_OFF','operation'=>'SKIP','persistence_authorized'=>false,'read_only'=>true,'day_off'=>$detail];
+    if ($unresolvedTime>0) return $base+['status'=>'BLOCKED','reason'=>'DAY_OFF_PUNCH_TIME_UNRESOLVED'];
+    if ($unassociated>0) return $base+['status'=>'BLOCKED','reason'=>'DAY_OFF_PUNCHES_PENDING_REVIEW'];
+    if ($latestPair!==null && !(bool)$latestPair['has_j2']) return $base+['status'=>'BLOCKED','reason'=>'DAY_OFF_HISTORICAL_J2_MISSING'];
+    if ($latestPair!==null) return $base+['status'=>'UP_TO_DATE','reason'=>'DAY_OFF_HISTORICAL_RESULTS_PRESERVED'];
+    if ($shift!==null) return $base+['status'=>'SKIPPED','reason'=>'DAY_OFF_MATERIALIZATION_PRESERVED'];
+    if ($punches && $scheduledAssociated===count($punches)) return $base+['status'=>'SKIPPED','reason'=>'DAY_OFF_PUNCHES_ALREADY_ASSOCIATED'];
+    if ($punches) return $base+['status'=>'BLOCKED','reason'=>'DAY_OFF_PUNCHES_PENDING_REVIEW'];
+    return $base+['status'=>'SKIPPED','reason'=>'DAY_OFF_NO_WORK_PENDING'];
+}
+
 function journeyBatchRows(mysqli $db,string $sql,string $types,array $params): array {
     $stmt=$db->prepare($sql);
     if (!$stmt) throw new RuntimeException('BATCH_READ_FAILED');
@@ -31,6 +132,13 @@ function journeyProcessorDryRun(mysqli $db,int $worker,int $station,string $date
             $effectiveStation=(int)($effective['effective_workplace_id']??$effective['id_estacion']??0);
             if (($effective['estado_jornada']??'UNKNOWN')==='UNKNOWN' || $effectiveStation<1) throw new RuntimeException('J1_EFFECTIVE_WORKPLACE_UNAVAILABLE');
             if ($effectiveStation!==$station) return ['mode'=>'dry-run','operation'=>'SKIP','reason'=>'NOT_EFFECTIVE_WORKPLACE','requested_workplace'=>$station,'effective_workplace'=>$effectiveStation,'persistence_authorized'=>false,'read_only'=>true];
+        }
+        // A confirmed rest day is not a V1.1 scheduled-shift candidate. Skip it
+        // only after proving there are no unaccounted punches or pending J1/J2
+        // results; physical evidence and immutable history remain untouched.
+        if ($target==='DAY_OFF') {
+            $disposition=journeyBatchDayOffDisposition($db,$worker,$station,$date);
+            return ['mode'=>'dry-run']+$disposition;
         }
         if ($context->policy($station,$date)!==null) {
             if ($target!=='SCHEDULED') return ['mode'=>'dry-run','operation'=>'READ_ONLY','schedule_status'=>$target,'persistence_authorized'=>false,'level2'=>journeyBatchLevel2ReadOnly($db,$worker,$station,$date),'reason'=>'J1_V11_NON_SCHEDULED_NOT_VERIFIED'];
@@ -167,8 +275,20 @@ function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?arra
     ['worker'=>$w,'station'=>$s,'date'=>$d]=$scope;
     if (!$execute) {
         $preview=journeyProcessorDryRun($db,$w,$s,$d,$coverageAuthorizationContext);
+        if (($preview['schedule_status']??null)==='DAY_OFF') {
+            return ['status'=>$preview['status'],'reason'=>$preview['reason'],'schedule_status'=>'DAY_OFF','day_off'=>$preview['day_off'],'read_only'=>true];
+        }
         $decision=JourneyBatchProcessor::decision($preview);
         return $decision+['level2'=>JourneyBatchProcessor::level2Status($preview['level2']??$preview['plan']['level2_status']??null),'read_only'=>true];
+    }
+    // Avoid changing the scheduled execution path or adding an extra plan read
+    // for ordinary shifts. Only explicit DAY_OFF candidates use this terminal
+    // read-only classification before the shared writer is entered.
+    if (journeyBatchTarget($db,$w,$s,$d)==='DAY_OFF') {
+        $preview=journeyProcessorDryRun($db,$w,$s,$d,$coverageAuthorizationContext);
+        if (($preview['schedule_status']??null)==='DAY_OFF') {
+            return ['status'=>$preview['status'],'reason'=>$preview['reason'],'schedule_status'=>'DAY_OFF','day_off'=>$preview['day_off'],'read_only'=>true];
+        }
     }
     require_once __DIR__.'/../modelo/v2/journey/JourneySharedExecutionService.php';
     // Level 2 evaluation and J1/J2 execute under the same existing

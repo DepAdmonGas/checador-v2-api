@@ -27,7 +27,7 @@ $db->query("INSERT INTO op_rh_v2_attendance_policy_versions (workplace_id,policy
 $db->query("INSERT INTO op_rh_v2_jornadas_programadas (id_personal,id_estacion,fecha_jornada_local,tipo_jornada) VALUES (990001,$station,'2026-11-27','DAY_OFF'),(990002,$station,'2026-10-01','DAY_OFF')");
 $tables=['op_rh_v2_jornadas_programadas','op_rh_v2_pareos_jornada','op_rh_v2_pareos_segmentos','op_rh_v2_pareos_marcaciones_asociadas','op_rh_v2_calculos_jornada','op_rh_v2_calculos_segmentos','op_rh_v2_level2_window_evaluations'];
 $counts=static function()use($db,$tables):array { $c=[];foreach($tables as $t)$c[$t]=(int)$db->query("SELECT COUNT(*) AS n FROM `$t`")->fetch_assoc()['n'];return $c;};
-$cases=[['T04',990001,'2026-11-27','J1_V11_NON_SCHEDULED_NOT_VERIFIED'],['T05',990002,'2026-10-01',null]];
+$cases=[['T04',990001,'2026-11-27','DAY_OFF_MATERIALIZATION_PRESERVED'],['T05',990002,'2026-10-01','DAY_OFF_MATERIALIZATION_PRESERVED']];
 $fail=0;
 foreach($cases as [$name,$worker,$date,$reason]) {
     $scope=['worker'=>$worker,'station'=>$station,'date'=>$date]; $before=$counts();
@@ -35,10 +35,10 @@ foreach($cases as [$name,$worker,$date,$reason]) {
         $dry=JourneyBatchProcessor::process([$scope],fn($s)=>journeyBatchProcessScope($db,$s,false,null))[0];
         $run=JourneyBatchProcessor::process([$scope],fn($s)=>journeyBatchProcessScope($db,$s,true,null))[0];
         $after=$counts();
-        $ok=$dry['status']==='BLOCKED' && ($reason===null || $dry['reason']===$reason) && $run['status']==='RETRY_NEXT_CYCLE' && $run['reason']==='JOURNEY_EXECUTION_BATCH_PREFLIGHT' && $before===$after;
+        $ok=$dry['status']==='SKIPPED' && $dry['reason']===$reason && $run['status']==='SKIPPED' && $run['reason']===$reason && $before===$after;
         echo ($ok?'PASS ':'FAIL ').$name.' '.json_encode(['dry'=>$dry,'execute'=>$run,'before'=>$before,'after'=>$after],JSON_UNESCAPED_SLASHES).PHP_EOL;
         if(!$ok)$fail++;
     }catch(Throwable $e){$fail++;echo 'FAIL '.$name.' '.get_class($e).' '.$e->getMessage().PHP_EOL;}
 }
-echo "RESULT: ".(2-$fail)." PASS / $fail FAIL; remaining scenarios NOT EXECUTED\n";
+echo "RESULT: ".(2-$fail)." PASS / $fail FAIL\n";
 exit($fail?1:0);
