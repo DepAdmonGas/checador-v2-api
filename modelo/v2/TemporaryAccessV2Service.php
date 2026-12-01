@@ -510,7 +510,12 @@ class TemporaryAccessV2Service {
 
     /** One transaction and one issuer for direct and alert-origin V1.1 authorizations. */
     private function issueV11Authorization(mysqli $db,array $stations,int $actor,int $deviceId,int $workerId,string $uuid,string $reason,?string $alertUuid): array {
-        if (($denial=$this->humanWriterDenial())!==null) return $denial;
+        if (($denial=$this->humanWriterDenial())!==null) {
+            if ($alertUuid === null && (int)($denial['code'] ?? 0) === 503) {
+                self::logDirectIssuanceFailure('human_writer_gate', new RuntimeException((string)$denial['status']), (string)$denial['status']);
+            }
+            return $denial;
+        }
         if ($actor<1 || $deviceId<1 || $workerId<1 || preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/D',$uuid)!==1
             || !in_array($reason,['FINGERPRINT_NOT_RECOGNIZED','FINGERPRINT_INJURY','FINGERPRINT_NOT_ENROLLED','OTHER'],true)) {
             return ['success'=>false,'code'=>400,'status'=>'INVALID_PAYLOAD','message'=>'Solicitud inválida.'];
@@ -521,8 +526,12 @@ class TemporaryAccessV2Service {
         }
         $origin=$fromAlert?'BIOMETRIC_ALERT':'MANAGER_DIRECT';
         $started=false;
+        $stage='transaction_begin';
+        $safeFailureIdentifier=null;
+        $failureExceptionClass=null;
         try {
             TemporaryAccessPinIssuanceV11::begin($db); $started=true;
+            $stage='device_lock';
             $repo=new TemporaryAccessV11Repository($db);
             $device=$repo->lockDevice($deviceId);
             $station=(int)($device['id_estacion']??0);
@@ -541,13 +550,16 @@ class TemporaryAccessV2Service {
                 if ($alert['status']==='LINKED_AUTHORIZED' && !hash_equals((string)$alert['linked_request_uuid'],$uuid)) throw new TemporaryAccessIssuanceDenied('IDEMPOTENCY_CONFLICT',409);
             }
             // Check exact currently active device identity (no inference or supplied external ref).
+            $stage='device_worker_identity_lookup';
             $stmt=$db->prepare("SELECT referencia_externa_personal FROM op_rh_v2_dispositivo_identidad_personal WHERE id_dispositivo=? AND id_personal=? AND es_activo=1 AND valido_desde<=UTC_TIMESTAMP(6) AND (valido_hasta IS NULL OR valido_hasta>UTC_TIMESTAMP(6)) LIMIT 2");
             $stmt->bind_param('ii',$deviceId,$workerId); $stmt->execute(); $identities=$stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
             if (count($identities)!==1) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
             $ref=(string)$identities[0]['referencia_externa_personal'];
             $scope=['id_dispositivo'=>$deviceId,'id_estacion'=>$station,'id_personal_resuelto'=>$workerId,'referencia_externa_personal'=>$ref];
+            $stage='worker_station_and_coverage_scope';
             if (!TemporaryAccessRequestScopePrepared::verifyV11Admin($db,$scope,$stations,$actor)) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
             // This UUID is global. Look up before expiry/capacity changes; the unique constraint is the cross-device backstop.
+            $stage='request_uuid_idempotency_lookup';
             $stmt=$db->prepare('SELECT request_origin,id_dispositivo,id_estacion,id_personal_resuelto,referencia_externa_personal,authorized_by_user_id,reason FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? LIMIT 1');
             $stmt->bind_param('s',$uuid); $stmt->execute(); $prior=$stmt->get_result()->fetch_assoc(); $stmt->close();
             if ($prior) {
@@ -556,39 +568,101 @@ class TemporaryAccessV2Service {
             }
             if ($fromAlert && $alert['status']!=='OPEN') throw new TemporaryAccessIssuanceDenied('IDEMPOTENCY_CONFLICT',409);
             // Disabling alert creation also stops new alert-origin issuance; reject/cancel remain available for drain.
-            if (!TemporaryAccessV11Configuration::enabled($fromAlert?'alerts':'direct')) throw new TemporaryAccessIssuanceDenied('TEMPORARY_PIN_UNAVAILABLE',503);
-            $issue=TemporaryAccessPinIssuanceV11::reserve($db,$deviceId,$station,$workerId,$uuid,true);
+            $stage='feature_configuration_gate';
+            $featureReadiness=TemporaryAccessV11Configuration::readiness($fromAlert?'alerts':'direct');
+            if (!$featureReadiness['enabled']) {
+                $safeFailureIdentifier=(string)$featureReadiness['failure_code'];
+                $failureExceptionClass=$featureReadiness['exception_class'];
+                $denied=new TemporaryAccessIssuanceDenied('TEMPORARY_PIN_UNAVAILABLE',503);
+                throw $denied;
+            }
+            $stage='pin_reservation_and_key_separation';
+            $issue=TemporaryAccessPinIssuanceV11::reserve($db,$deviceId,$station,$workerId,$uuid,true,static function(string $reservationStage) use (&$stage): void { $stage=$reservationStage; });
             $hash=$issue['hash']; $keyId=$issue['key_id']; $mac=$issue['mac'];
+            $stage='canonical_authorization_insert';
             $stmt=$db->prepare("INSERT INTO op_rh_v2_solicitudes_acceso_temporal(request_uuid,id_dispositivo,id_estacion,referencia_externa_personal,id_personal_resuelto,reason,status,requested_at_utc,request_expires_at_utc,authorized_by_user_id,authorized_at_utc,pin_hash,pin_expires_at_utc,pin_failed_attempts,request_origin,pin_lookup_key_id,pin_lookup_hmac,punch_binding_state,linked_punch_event_uuid) VALUES(?,?,?,?,?,?,'AUTHORIZED',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 30 MINUTE,?,UTC_TIMESTAMP(6),?,UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,0,?,?,?,'LEGACY_REVIEW',NULL)");
             $stmt->bind_param('siisisissss', $uuid,$deviceId,$station,$ref,$workerId,$reason,$actor,$hash,$origin,$keyId,$mac); $stmt->execute(); $stmt->close();
+            $stage='authorization_readback';
             $stmt=$db->prepare("SELECT status,pin_expires_at_utc FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? AND id_dispositivo=? AND request_origin=? FOR UPDATE");
             $stmt->bind_param('sis',$uuid,$deviceId,$origin); $stmt->execute(); $row=$stmt->get_result()->fetch_assoc(); $stmt->close();
             if (!$row||$row['status']!=='AUTHORIZED') throw new RuntimeException('ISSUANCE_READBACK_FAILED');
             if ($fromAlert) {
+                $stage='alert_link_update';
                 if (!$repo->resolveAlert($deviceId,$alertUuid,'LINKED_AUTHORIZED',$actor,$uuid)) throw new TemporaryAccessIssuanceDenied('INVALID_STATE',409);
                 $linked=$repo->lockAlert($deviceId,$alertUuid);
                 if (!$linked || $linked['status']!=='LINKED_AUTHORIZED'||!hash_equals((string)$linked['linked_request_uuid'],$uuid)||(int)$linked['resolved_by_user_id']!==$actor) throw new RuntimeException('ALERT_LINK_READBACK_FAILED');
             }
+            $stage='transaction_commit';
             $db->commit(); $started=false;
             $code=$fromAlert?200:201;
             $data=['code'=>$code,'status'=>'AUTHORIZED','request_uuid'=>$uuid,'pin_expires_at_utc'=>$row['pin_expires_at_utc'],'temporary_pin'=>$issue['pin']];
             if ($fromAlert) $data['alert_uuid']=$alertUuid;
             return ['success'=>true,'code'=>$code,'data'=>$data];
         } catch (TemporaryAccessIssuanceDenied $e) {
-            if ($started) $db->rollback(); return $this->issuanceDenial($e);
+            if ($started) $db->rollback();
+            if (!$fromAlert && $e->getCode() === 503) self::logDirectIssuanceFailure($stage,$e,$safeFailureIdentifier,$failureExceptionClass);
+            return $this->issuanceDenial($e);
         } catch (Throwable $e) {
             if ($started) {try{$db->rollback();}catch(Throwable $ignored){}}
             // A simultaneous UUID on another device can win the global unique index.
             // Never reveal its PIN or identity. A digest/index failure without that UUID is a 503.
             if ((int)$e->getCode()===1062) {
                 try {
+                    $stage='duplicate_uuid_resolution';
                     $stmt=$db->prepare('SELECT 1 FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? LIMIT 1');
                     $stmt->bind_param('s',$uuid);$stmt->execute();$exists=$stmt->get_result()->num_rows===1;$stmt->close();
                     if ($exists) return ['success'=>false,'code'=>409,'status'=>'IDEMPOTENCY_CONFLICT','message'=>'Solicitud incompatible.'];
-                } catch(Throwable $ignored) {}
+                } catch(Throwable $resolutionError) {
+                    if (!$fromAlert) self::logDirectIssuanceFailure('duplicate_uuid_resolution',$resolutionError);
+                }
             }
+            if (!$fromAlert) self::logDirectIssuanceFailure($stage,$e);
             return ['success'=>false,'code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE','message'=>'Emisión no disponible.'];
         }
+    }
+
+    /** Emit only bounded diagnostic fields; never log request, worker, device, PIN, key, or SQL data. */
+    public static function logDirectIssuanceFailure(string $stage, Throwable $exception, ?string $safeIdentifier = null, ?string $exceptionClass = null): void
+    {
+        $safeIdentifiers = [
+            'TEMPORARY_V11_FEATURE_UNKNOWN', 'TEMPORARY_V11_FEATURE_DISABLED',
+            'TEMPORARY_V11_KEY_UNAVAILABLE', 'TEMPORARY_V11_KEYS_NOT_SEPARATE',
+            'TEMPORARY_V11_LIMIT_INVALID', 'TEMPORARY_V11_CONFIGURATION_INVALID',
+            'TEMPORARY_PIN_UNAVAILABLE', 'TRANSACTION_REQUIRED',
+            'WORKPLACE_COVERAGE_FEATURE_DISABLED', 'WORKPLACE_COVERAGE_SCHEMA_UNAVAILABLE',
+            'ISSUANCE_READBACK_FAILED', 'ADMINISTRATIVE_WRITER_UNAVAILABLE',
+        ];
+        if ($safeIdentifier === null && $exception instanceof TemporaryAccessIssuanceDenied) {
+            $safeIdentifier = $exception->diagnosticCode;
+        }
+        if (!in_array($safeIdentifier, $safeIdentifiers, true)) {
+            $message = $exception->getMessage();
+            $safeIdentifier = in_array($message, $safeIdentifiers, true) ? $message : null;
+        }
+        $knownStages = [
+            'controller_service_boundary', 'human_writer_gate', 'transaction_begin', 'device_lock',
+            'device_worker_identity_lookup', 'worker_station_and_coverage_scope',
+            'request_uuid_idempotency_lookup', 'feature_configuration_gate',
+            'pin_reservation_and_key_separation', 'reservation_limits',
+            'reservation_expire_old_authorizations', 'reservation_active_authorizations',
+            'reservation_pending_request', 'reservation_device_rate_count',
+            'reservation_recent_authorization_count', 'reservation_key_separation',
+            'reservation_pin_collision_checks', 'reservation_rate_event_insert',
+            'canonical_authorization_insert', 'authorization_readback',
+            'alert_link_update', 'transaction_commit', 'duplicate_uuid_resolution',
+        ];
+        if (!in_array($stage, $knownStages, true)) $stage = 'unknown';
+        $sqlState = $exception instanceof mysqli_sql_exception && method_exists($exception, 'getSqlState')
+            ? $exception->getSqlState() : null;
+        $record = [
+            'event' => 'temporary_access_pin_issuance_failure',
+            'stage' => $stage,
+            'exception_class' => $exceptionClass ?? get_class($exception),
+            'error_code' => $exception->getCode(),
+            'error_identifier' => $safeIdentifier,
+            'sqlstate' => $sqlState,
+        ];
+        error_log('[checador] ' . json_encode($record, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
     /**

@@ -12,14 +12,32 @@ final class TemporaryAccessV11Configuration
 
     public static function enabled(string $feature): bool
     {
-        if (!isset(self::GATES[$feature]) || getenv(self::GATES[$feature]) !== '1') return false;
+        return self::readiness($feature)['enabled'];
+    }
+
+    /** Safe, non-secret explanation for fail-closed feature-gate diagnostics. */
+    public static function readiness(string $feature): array
+    {
+        if (!isset(self::GATES[$feature])) {
+            return ['enabled' => false, 'failure_code' => 'TEMPORARY_V11_FEATURE_UNKNOWN', 'exception_class' => null];
+        }
+        if (getenv(self::GATES[$feature]) !== '1') {
+            return ['enabled' => false, 'failure_code' => 'TEMPORARY_V11_FEATURE_DISABLED', 'exception_class' => null];
+        }
         try {
             self::keyRing($feature === 'alerts' ? 'alert' : 'pin_lookup');
             self::limits();
             if (getenv('CHECADOR_TEMPORARY_ALERTS_ENABLED') === '1'
                 && (getenv('CHECADOR_TEMPORARY_DIRECT_ENABLED') === '1' || getenv('CHECADOR_TEMPORARY_PIN_ONLY_ENABLED') === '1')) self::distinctKeys();
-            return true;
-        } catch (RuntimeException $e) { return false; }
+            return ['enabled' => true, 'failure_code' => null, 'exception_class' => null];
+        } catch (Throwable $e) {
+            $failureCode = in_array($e->getMessage(), [
+                'TEMPORARY_V11_KEY_UNAVAILABLE',
+                'TEMPORARY_V11_KEYS_NOT_SEPARATE',
+                'TEMPORARY_V11_LIMIT_INVALID',
+            ], true) ? $e->getMessage() : 'TEMPORARY_V11_CONFIGURATION_INVALID';
+            return ['enabled' => false, 'failure_code' => $failureCode, 'exception_class' => get_class($e)];
+        }
     }
 
     /** @return array{active:string,keys:array<string,string>} */

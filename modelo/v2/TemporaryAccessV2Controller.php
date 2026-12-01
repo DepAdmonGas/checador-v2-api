@@ -75,7 +75,10 @@ class TemporaryAccessV2Controller {
             $result=$this->service->issueDirectAuthorization($db,$auth['authorized_physical_station_ids']??[],(int)$auth['user_id'],$body['device_id'],$body['worker_id'],strtolower($uuid),$body['reason']);
             $code=(int)$result['code'];
             $this->sendJsonResponse($code,$result['success']?$result['data']:['code'=>$code,'status'=>$result['status'],'message'=>$result['message']]);
-        } catch (Throwable $e) { $this->sendJsonResponse(503,['code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE']); }
+        } catch (Throwable $e) {
+            TemporaryAccessV2Service::logDirectIssuanceFailure('controller_service_boundary', $e);
+            $this->sendJsonResponse(503,['code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE']);
+        }
         finally { $this->closeConexion($db); }
     }
 
