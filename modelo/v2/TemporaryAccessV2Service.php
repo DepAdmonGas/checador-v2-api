@@ -1,6 +1,9 @@
 <?php
 
 require_once __DIR__ . '/TemporaryAccessRequestScopePrepared.php';
+require_once __DIR__ . '/TemporaryAccessPinIssuanceV11.php';
+require_once __DIR__ . '/TemporaryAccessPinValidationV11.php';
+require_once __DIR__ . '/TemporaryAccessV11Repository.php';
 
 class TemporaryAccessV2Service {
 
@@ -81,7 +84,7 @@ class TemporaryAccessV2Service {
             // 1. Idempotencia directa por request_uuid del Lector
             $stmtCheckUuid = $conexion->prepare(
                 "SELECT request_uuid, status, id_dispositivo, id_estacion, referencia_externa_personal,
-                        id_personal_resuelto, reason
+                        id_personal_resuelto, reason, request_origin
                  FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1"
             );
             $stmtCheckUuid->bind_param("s", $requestUuid);
@@ -114,7 +117,8 @@ class TemporaryAccessV2Service {
             // 3. Bloquear y revocar/cancelar solicitudes activas previas (PENDING o AUTHORIZED)
             $stmtLockActive = $conexion->prepare(
                 "SELECT id FROM op_rh_v2_solicitudes_acceso_temporal 
-                 WHERE id_dispositivo = ? AND id_personal_resuelto = ? AND status IN ('PENDING', 'AUTHORIZED') 
+                 WHERE id_dispositivo = ? AND id_personal_resuelto = ? AND status IN ('PENDING', 'AUTHORIZED')
+                   AND request_origin IN ('LEGACY_V1','LECTOR_REQUEST') ORDER BY id
                  FOR UPDATE"
             );
             $stmtLockActive->bind_param("ii", $idDispositivo, $idPersonalResuelto);
@@ -126,8 +130,8 @@ class TemporaryAccessV2Service {
             while ($rowAct = $resActive->fetch_assoc()) {
                 $stmtCancel = $conexion->prepare(
                     "UPDATE op_rh_v2_solicitudes_acceso_temporal 
-                     SET status = 'CANCELLED', cancelled_at_utc = ?, cancelled_by_user_id = NULL 
-                     WHERE id = ?"
+                     SET status = 'CANCELLED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL, cancelled_at_utc = ?, cancelled_by_user_id = NULL
+                     WHERE id = ? AND request_origin IN ('LEGACY_V1','LECTOR_REQUEST') AND status IN ('PENDING','AUTHORIZED')"
                 );
                 $stmtCancel->bind_param("si", $nowUtcStr, $rowAct['id']);
                 $stmtCancel->execute();
@@ -143,8 +147,8 @@ class TemporaryAccessV2Service {
             $requestExpiresAtUtc = gmdate('Y-m-d H:i:s', $expiresTime);
             $stmtIns = $conexion->prepare(
                 "INSERT INTO op_rh_v2_solicitudes_acceso_temporal 
-                 (request_uuid, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason, status, requested_at_utc, request_expires_at_utc) 
-                 VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)"
+                 (request_uuid, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason, status, requested_at_utc, request_expires_at_utc, request_origin)
+                 VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, 'LECTOR_REQUEST')"
             );
             $stmtIns->bind_param("siisisss", $requestUuid, $idDispositivo, $idEstacionResuelta, $refExternaPersonal, $idPersonalResuelto, $officialReason, $requestedAtUtc, $requestExpiresAtUtc);
             $stmtIns->execute();
@@ -318,7 +322,8 @@ class TemporaryAccessV2Service {
 
     private function requestContextMatches(array $row, int $deviceId, int $stationId,
         string $externalReference, int $workerId, string $reason): bool {
-        return (int)$row['id_dispositivo'] === $deviceId
+        return in_array($row['request_origin'] ?? null, ['LEGACY_V1', 'LECTOR_REQUEST'], true)
+            && (int)$row['id_dispositivo'] === $deviceId
             && (int)$row['id_estacion'] === $stationId
             && (int)$row['id_personal_resuelto'] === $workerId
             && hash_equals((string)$row['referencia_externa_personal'], $externalReference)
@@ -329,7 +334,7 @@ class TemporaryAccessV2Service {
         string $externalReference, int $workerId, string $reason): array {
         try {
             $stmt = $conexion->prepare(
-                'SELECT request_uuid, status, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1'
+                'SELECT request_uuid, status, id_dispositivo, id_estacion, referencia_externa_personal, id_personal_resuelto, reason, request_origin FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? LIMIT 1'
             );
             $stmt->bind_param('s', $requestUuid);
             $stmt->execute();
@@ -354,8 +359,7 @@ class TemporaryAccessV2Service {
      * GET /api/v2/temporary-access/requests (Portal3 Supervisor Auth)
      */
     public function getPendingRequestsForPortal3($conexion, array $authorizedStationIds, $filterStationId = null) {
-        $this->lazyExpireRequests($conexion);
-
+        // Read only live PENDING requests; expiry is handled by device-scoped writers.
         if (empty($authorizedStationIds)) {
             return array('success' => true, 'code' => 200, 'data' => array());
         }
@@ -380,7 +384,7 @@ class TemporaryAccessV2Service {
                   FROM op_rh_v2_solicitudes_acceso_temporal r
                   INNER JOIN op_rh_v2_dispositivos d ON r.id_dispositivo = d.id
                   LEFT JOIN op_rh_personal p ON r.id_personal_resuelto = p.id
-                  WHERE r.status = 'PENDING' AND r.id_estacion IN ($inClause)
+                  WHERE r.status = 'PENDING' AND r.request_expires_at_utc > UTC_TIMESTAMP(6) AND r.id_estacion IN ($inClause)
                   ORDER BY r.requested_at_utc ASC";
 
         $res = mysqli_query($conexion, $query);
@@ -401,23 +405,37 @@ class TemporaryAccessV2Service {
         return array('success' => true, 'code' => 200, 'data' => $requests);
     }
 
+    /** Resolve a legacy/admin request without locking it before its device. */
+    private function lockAdminRequest(mysqli $db, string $uuid, array $stations): array {
+        $stmt=$db->prepare('SELECT id_dispositivo,id_estacion FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? LIMIT 1');
+        $stmt->bind_param('s',$uuid); $stmt->execute(); $candidate=$stmt->get_result()->fetch_assoc(); $stmt->close();
+        if (!$candidate) throw new TemporaryAccessIssuanceDenied('REQUEST_NOT_FOUND',404);
+        $device=(int)$candidate['id_dispositivo']; $station=(int)$candidate['id_estacion'];
+        if (!in_array($station,$stations,true)) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
+        $current=(new TemporaryAccessV11Repository($db))->lockDevice($device);
+        if (!$current || (int)$current['id_estacion']!==$station) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
+        // This UPDATE is scoped to the one candidate, under the shared device lock.
+        $stmt=$db->prepare("UPDATE op_rh_v2_solicitudes_acceso_temporal SET status='EXPIRED',pin_lookup_key_id=NULL,pin_lookup_hmac=NULL WHERE request_uuid=? AND id_dispositivo=? AND ((status='PENDING' AND request_expires_at_utc<=UTC_TIMESTAMP(6)) OR (status='AUTHORIZED' AND pin_expires_at_utc<=UTC_TIMESTAMP(6)))");
+        $stmt->bind_param('si',$uuid,$device); $stmt->execute(); $stmt->close();
+        $stmt=$db->prepare('SELECT * FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? AND id_dispositivo=? FOR UPDATE');
+        $stmt->bind_param('si',$uuid,$device); $stmt->execute(); $row=$stmt->get_result()->fetch_assoc(); $stmt->close();
+        if (!$row || (int)$row['id_estacion']!==$station) throw new TemporaryAccessIssuanceDenied('REQUEST_NOT_FOUND',404);
+        return $row;
+    }
+
+    private function issuanceDenial(TemporaryAccessIssuanceDenied $e): array {
+        return ['success'=>false,'code'=>$e->getCode(),'status'=>$e->getMessage(),'message'=>'Operación de acceso temporal no disponible.'];
+    }
+
     /**
      * POST /api/v2/temporary-access/requests/{request_uuid}/authorize (Portal3 Supervisor Auth)
      */
     public function authorizeRequest($conexion, array $authorizedStationIds, $requestUuid, $userId) {
         if (($denial = $this->humanWriterDenial()) !== null) return $denial;
-        mysqli_begin_transaction($conexion);
+        TemporaryAccessPinIssuanceV11::begin($conexion);
 
         try {
-            $this->lazyExpireRequests($conexion);
-
-            $stmtLock = $conexion->prepare(
-                "SELECT * FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? FOR UPDATE"
-            );
-            $stmtLock->bind_param("s", $requestUuid);
-            $stmtLock->execute();
-            $row = $stmtLock->get_result()->fetch_assoc();
-            $stmtLock->close();
+            $row = $this->lockAdminRequest($conexion, $requestUuid, $authorizedStationIds);
 
             if (!$row) {
                 mysqli_rollback($conexion);
@@ -439,21 +457,24 @@ class TemporaryAccessV2Service {
                 return array('success' => false, 'code' => 409, 'status' => 'INVALID_STATE', 'message' => 'La solicitud no está en estado PENDING (estado actual: ' . $row['status'] . ').');
             }
 
-            $nowTime = time();
-            $nowUtcStr = gmdate('Y-m-d H:i:s', $nowTime);
-            $pinExpiresUtcStr = gmdate('Y-m-d H:i:s', $nowTime + (self::PIN_TTL_MINUTES * 60));
-
-            $plainPin = str_pad(strval(random_int(0, 999999)), self::PIN_LENGTH, '0', STR_PAD_LEFT);
-            $pinHash = password_hash($plainPin, PASSWORD_BCRYPT);
+            if (!in_array($row['request_origin'], ['LEGACY_V1','LECTOR_REQUEST'], true)
+                || !TemporaryAccessRequestScopePrepared::verify($conexion,$row,$authorizedStationIds)) {
+                throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
+            }
+            $issue = TemporaryAccessPinIssuanceV11::reserve($conexion,(int)$row['id_dispositivo'],(int)$row['id_estacion'],(int)$row['id_personal_resuelto'],$requestUuid,false);
+            $times=$conexion->query("SELECT UTC_TIMESTAMP() AS issued, UTC_TIMESTAMP()+INTERVAL 15 MINUTE AS expires")->fetch_assoc();
+            $nowUtcStr=$times['issued']; $pinExpiresUtcStr=$times['expires'];
+            $plainPin=$issue['pin']; $pinHash=$issue['hash'];
 
             $stmtUpd = $conexion->prepare(
                 "UPDATE op_rh_v2_solicitudes_acceso_temporal 
                  SET status = 'AUTHORIZED', pin_hash = ?, pin_failed_attempts = 0, authorized_by_user_id = ?, authorized_at_utc = ?, pin_expires_at_utc = ? 
-                 WHERE id = ?"
+                 WHERE id = ? AND status='PENDING' AND request_expires_at_utc>UTC_TIMESTAMP(6)"
             );
             $stmtUpd->bind_param("sissi", $pinHash, $userId, $nowUtcStr, $pinExpiresUtcStr, $row['id']);
             $stmtUpd->execute();
-            $stmtUpd->close();
+            $updated=$stmtUpd->affected_rows===1; $stmtUpd->close();
+            if (!$updated) throw new TemporaryAccessIssuanceDenied('REQUEST_EXPIRED',409);
 
             mysqli_commit($conexion);
 
@@ -469,9 +490,104 @@ class TemporaryAccessV2Service {
                     'mensaje' => 'Código temporal generado. Proporcione este código al trabajador (Se muestra una sola vez).'
                 )
             );
-        } catch (Exception $e) {
+        } catch (TemporaryAccessIssuanceDenied $e) {
+            mysqli_rollback($conexion);
+            return $this->issuanceDenial($e);
+        } catch (Throwable $e) {
             mysqli_rollback($conexion);
             return array('success' => false, 'code' => 500, 'status' => 'INTERNAL_ERROR', 'message' => 'Error transaccional al autorizar la solicitud.');
+        }
+    }
+
+    /** V1.1 direct issuance. Only the JWT controller supplies the actor and its scope. */
+    public function issueDirectAuthorization(mysqli $db,array $stations,int $actor,int $deviceId,int $workerId,string $uuid,string $reason): array {
+        return $this->issueV11Authorization($db,$stations,$actor,$deviceId,$workerId,$uuid,$reason,null);
+    }
+
+    public function issueAlertAuthorization(mysqli $db,array $stations,int $actor,int $deviceId,int $workerId,string $uuid,string $reason,string $alertUuid): array {
+        return $this->issueV11Authorization($db,$stations,$actor,$deviceId,$workerId,$uuid,$reason,$alertUuid);
+    }
+
+    /** One transaction and one issuer for direct and alert-origin V1.1 authorizations. */
+    private function issueV11Authorization(mysqli $db,array $stations,int $actor,int $deviceId,int $workerId,string $uuid,string $reason,?string $alertUuid): array {
+        if (($denial=$this->humanWriterDenial())!==null) return $denial;
+        if ($actor<1 || $deviceId<1 || $workerId<1 || preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/D',$uuid)!==1
+            || !in_array($reason,['FINGERPRINT_NOT_RECOGNIZED','FINGERPRINT_INJURY','FINGERPRINT_NOT_ENROLLED','OTHER'],true)) {
+            return ['success'=>false,'code'=>400,'status'=>'INVALID_PAYLOAD','message'=>'Solicitud inválida.'];
+        }
+        $fromAlert=$alertUuid!==null;
+        if ($fromAlert && preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/D',$alertUuid)!==1) {
+            return ['success'=>false,'code'=>400,'status'=>'INVALID_PAYLOAD','message'=>'Solicitud inválida.'];
+        }
+        $origin=$fromAlert?'BIOMETRIC_ALERT':'MANAGER_DIRECT';
+        $started=false;
+        try {
+            TemporaryAccessPinIssuanceV11::begin($db); $started=true;
+            $repo=new TemporaryAccessV11Repository($db);
+            $device=$repo->lockDevice($deviceId);
+            $station=(int)($device['id_estacion']??0);
+            if (!$device||(int)$device['estado']!==1||!in_array($station,$stations,true)) throw new TemporaryAccessIssuanceDenied($fromAlert?'ALERT_NOT_FOUND':'STATION_FORBIDDEN',$fromAlert?404:403);
+            $alert=null;
+            if ($fromAlert) {
+                $alert=$repo->lockAlert($deviceId,$alertUuid);
+                if (!$alert || (int)$alert['id_estacion']!==$station) throw new TemporaryAccessIssuanceDenied('ALERT_NOT_FOUND',404);
+                $repo->expireAlertIfDue($deviceId,$alertUuid);
+                $alert=$repo->lockAlert($deviceId,$alertUuid);
+                if (!in_array($alert['status'],['OPEN','LINKED_AUTHORIZED'],true)) {
+                    // Persist lazy expiry, but never issue from a terminal alert.
+                    $db->commit(); $started=false;
+                    throw new TemporaryAccessIssuanceDenied('INVALID_STATE',409);
+                }
+                if ($alert['status']==='LINKED_AUTHORIZED' && !hash_equals((string)$alert['linked_request_uuid'],$uuid)) throw new TemporaryAccessIssuanceDenied('IDEMPOTENCY_CONFLICT',409);
+            }
+            // Check exact currently active device identity (no inference or supplied external ref).
+            $stmt=$db->prepare("SELECT referencia_externa_personal FROM op_rh_v2_dispositivo_identidad_personal WHERE id_dispositivo=? AND id_personal=? AND es_activo=1 AND valido_desde<=UTC_TIMESTAMP(6) AND (valido_hasta IS NULL OR valido_hasta>UTC_TIMESTAMP(6)) LIMIT 2");
+            $stmt->bind_param('ii',$deviceId,$workerId); $stmt->execute(); $identities=$stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
+            if (count($identities)!==1) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
+            $ref=(string)$identities[0]['referencia_externa_personal'];
+            $scope=['id_dispositivo'=>$deviceId,'id_estacion'=>$station,'id_personal_resuelto'=>$workerId,'referencia_externa_personal'=>$ref];
+            if (!TemporaryAccessRequestScopePrepared::verifyV11Admin($db,$scope,$stations,$actor)) throw new TemporaryAccessIssuanceDenied('STATION_FORBIDDEN',403);
+            // This UUID is global. Look up before expiry/capacity changes; the unique constraint is the cross-device backstop.
+            $stmt=$db->prepare('SELECT request_origin,id_dispositivo,id_estacion,id_personal_resuelto,referencia_externa_personal,authorized_by_user_id,reason FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? LIMIT 1');
+            $stmt->bind_param('s',$uuid); $stmt->execute(); $prior=$stmt->get_result()->fetch_assoc(); $stmt->close();
+            if ($prior) {
+                $same=$prior['request_origin']===$origin&&(!$fromAlert||($alert['status']==='LINKED_AUTHORIZED'&&hash_equals((string)$alert['linked_request_uuid'],$uuid)))&&(int)$prior['id_dispositivo']===$deviceId&&(int)$prior['id_estacion']===$station&&(int)$prior['id_personal_resuelto']===$workerId&&(int)$prior['authorized_by_user_id']===$actor&&hash_equals((string)$prior['reason'],$reason)&&hash_equals((string)$prior['referencia_externa_personal'],$ref);
+                throw new TemporaryAccessIssuanceDenied($same?'PIN_ALREADY_ISSUED_NOT_RETRIEVABLE':'IDEMPOTENCY_CONFLICT',409);
+            }
+            if ($fromAlert && $alert['status']!=='OPEN') throw new TemporaryAccessIssuanceDenied('IDEMPOTENCY_CONFLICT',409);
+            // Disabling alert creation also stops new alert-origin issuance; reject/cancel remain available for drain.
+            if (!TemporaryAccessV11Configuration::enabled($fromAlert?'alerts':'direct')) throw new TemporaryAccessIssuanceDenied('TEMPORARY_PIN_UNAVAILABLE',503);
+            $issue=TemporaryAccessPinIssuanceV11::reserve($db,$deviceId,$station,$workerId,$uuid,true);
+            $hash=$issue['hash']; $keyId=$issue['key_id']; $mac=$issue['mac'];
+            $stmt=$db->prepare("INSERT INTO op_rh_v2_solicitudes_acceso_temporal(request_uuid,id_dispositivo,id_estacion,referencia_externa_personal,id_personal_resuelto,reason,status,requested_at_utc,request_expires_at_utc,authorized_by_user_id,authorized_at_utc,pin_hash,pin_expires_at_utc,pin_failed_attempts,request_origin,pin_lookup_key_id,pin_lookup_hmac,punch_binding_state,linked_punch_event_uuid) VALUES(?,?,?,?,?,?,'AUTHORIZED',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)+INTERVAL 30 MINUTE,?,UTC_TIMESTAMP(6),?,UTC_TIMESTAMP(6)+INTERVAL 15 MINUTE,0,?,?,?,'LEGACY_REVIEW',NULL)");
+            $stmt->bind_param('siisisissss', $uuid,$deviceId,$station,$ref,$workerId,$reason,$actor,$hash,$origin,$keyId,$mac); $stmt->execute(); $stmt->close();
+            $stmt=$db->prepare("SELECT status,pin_expires_at_utc FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? AND id_dispositivo=? AND request_origin=? FOR UPDATE");
+            $stmt->bind_param('sis',$uuid,$deviceId,$origin); $stmt->execute(); $row=$stmt->get_result()->fetch_assoc(); $stmt->close();
+            if (!$row||$row['status']!=='AUTHORIZED') throw new RuntimeException('ISSUANCE_READBACK_FAILED');
+            if ($fromAlert) {
+                if (!$repo->resolveAlert($deviceId,$alertUuid,'LINKED_AUTHORIZED',$actor,$uuid)) throw new TemporaryAccessIssuanceDenied('INVALID_STATE',409);
+                $linked=$repo->lockAlert($deviceId,$alertUuid);
+                if (!$linked || $linked['status']!=='LINKED_AUTHORIZED'||!hash_equals((string)$linked['linked_request_uuid'],$uuid)||(int)$linked['resolved_by_user_id']!==$actor) throw new RuntimeException('ALERT_LINK_READBACK_FAILED');
+            }
+            $db->commit(); $started=false;
+            $code=$fromAlert?200:201;
+            $data=['code'=>$code,'status'=>'AUTHORIZED','request_uuid'=>$uuid,'pin_expires_at_utc'=>$row['pin_expires_at_utc'],'temporary_pin'=>$issue['pin']];
+            if ($fromAlert) $data['alert_uuid']=$alertUuid;
+            return ['success'=>true,'code'=>$code,'data'=>$data];
+        } catch (TemporaryAccessIssuanceDenied $e) {
+            if ($started) $db->rollback(); return $this->issuanceDenial($e);
+        } catch (Throwable $e) {
+            if ($started) {try{$db->rollback();}catch(Throwable $ignored){}}
+            // A simultaneous UUID on another device can win the global unique index.
+            // Never reveal its PIN or identity. A digest/index failure without that UUID is a 503.
+            if ((int)$e->getCode()===1062) {
+                try {
+                    $stmt=$db->prepare('SELECT 1 FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=? LIMIT 1');
+                    $stmt->bind_param('s',$uuid);$stmt->execute();$exists=$stmt->get_result()->num_rows===1;$stmt->close();
+                    if ($exists) return ['success'=>false,'code'=>409,'status'=>'IDEMPOTENCY_CONFLICT','message'=>'Solicitud incompatible.'];
+                } catch(Throwable $ignored) {}
+            }
+            return ['success'=>false,'code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE','message'=>'Emisión no disponible.'];
         }
     }
 
@@ -480,18 +596,10 @@ class TemporaryAccessV2Service {
      */
     public function rejectRequest($conexion, array $authorizedStationIds, $requestUuid, $userId) {
         if (($denial = $this->humanWriterDenial()) !== null) return $denial;
-        mysqli_begin_transaction($conexion);
+        TemporaryAccessPinIssuanceV11::begin($conexion);
 
         try {
-            $this->lazyExpireRequests($conexion);
-
-            $stmtLock = $conexion->prepare(
-                "SELECT * FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? FOR UPDATE"
-            );
-            $stmtLock->bind_param("s", $requestUuid);
-            $stmtLock->execute();
-            $row = $stmtLock->get_result()->fetch_assoc();
-            $stmtLock->close();
+            $row = $this->lockAdminRequest($conexion, $requestUuid, $authorizedStationIds);
 
             if (!$row) {
                 mysqli_rollback($conexion);
@@ -517,7 +625,7 @@ class TemporaryAccessV2Service {
 
             $stmtUpd = $conexion->prepare(
                 "UPDATE op_rh_v2_solicitudes_acceso_temporal 
-                 SET status = 'REJECTED', rejected_by_user_id = ?, rejected_at_utc = ? 
+                 SET status = 'REJECTED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL, rejected_by_user_id = ?, rejected_at_utc = ?
                  WHERE id = ?"
             );
             $stmtUpd->bind_param("isi", $userId, $nowUtcStr, $row['id']);
@@ -536,7 +644,10 @@ class TemporaryAccessV2Service {
                     'mensaje' => 'Solicitud rechazada exitosamente.'
                 )
             );
-        } catch (Exception $e) {
+        } catch (TemporaryAccessIssuanceDenied $e) {
+            mysqli_rollback($conexion);
+            return $this->issuanceDenial($e);
+        } catch (Throwable $e) {
             mysqli_rollback($conexion);
             return array('success' => false, 'code' => 500, 'status' => 'INTERNAL_ERROR', 'message' => 'Error transaccional al rechazar la solicitud.');
         }
@@ -547,18 +658,10 @@ class TemporaryAccessV2Service {
      */
     public function cancelRequest($conexion, array $authorizedStationIds, $requestUuid, $userId) {
         if (($denial = $this->humanWriterDenial()) !== null) return $denial;
-        mysqli_begin_transaction($conexion);
+        TemporaryAccessPinIssuanceV11::begin($conexion);
 
         try {
-            $this->lazyExpireRequests($conexion);
-
-            $stmtLock = $conexion->prepare(
-                "SELECT * FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = ? FOR UPDATE"
-            );
-            $stmtLock->bind_param("s", $requestUuid);
-            $stmtLock->execute();
-            $row = $stmtLock->get_result()->fetch_assoc();
-            $stmtLock->close();
+            $row = $this->lockAdminRequest($conexion, $requestUuid, $authorizedStationIds);
 
             if (!$row) {
                 mysqli_rollback($conexion);
@@ -579,7 +682,7 @@ class TemporaryAccessV2Service {
 
             $stmtUpd = $conexion->prepare(
                 "UPDATE op_rh_v2_solicitudes_acceso_temporal 
-                 SET status = 'CANCELLED', cancelled_by_user_id = ?, cancelled_at_utc = ? 
+                 SET status = 'CANCELLED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL, cancelled_by_user_id = ?, cancelled_at_utc = ?
                  WHERE id = ?"
             );
             $stmtUpd->bind_param("isi", $userId, $nowUtcStr, $row['id']);
@@ -598,7 +701,10 @@ class TemporaryAccessV2Service {
                     'mensaje' => 'Solicitud cancelada exitosamente.'
                 )
             );
-        } catch (Exception $e) {
+        } catch (TemporaryAccessIssuanceDenied $e) {
+            mysqli_rollback($conexion);
+            return $this->issuanceDenial($e);
+        } catch (Throwable $e) {
             mysqli_rollback($conexion);
             return array('success' => false, 'code' => 500, 'status' => 'INTERNAL_ERROR', 'message' => 'Error transaccional al cancelar la solicitud.');
         }
@@ -607,231 +713,141 @@ class TemporaryAccessV2Service {
     /**
      * POST /api/v2/temporary-access/validate (Lector Device Auth)
      */
+    /** Both wire formats share the same device/attempt transaction. Null reference is PIN-only. */
     public function validatePin($conexion, $idDispositivo, $idEstacionResuelta, $refExternaPersonal, $temporaryPin, $validationUuid, $idCredencial = null) {
-        if (!is_string($refExternaPersonal) || $refExternaPersonal === ''
+        $pinOnly = $refExternaPersonal === null;
+        if ((!$pinOnly && (!is_string($refExternaPersonal) || $refExternaPersonal === '' || strlen($refExternaPersonal)>64))
             || !is_string($temporaryPin) || preg_match('/\A[0-9]{6}\z/D', $temporaryPin) !== 1
-            || !is_string($validationUuid) || $validationUuid === '') {
-            return array('success' => false, 'code' => 400, 'status' => 'INVALID_PAYLOAD', 'message' => 'Campos external_worker_reference, temporary_pin y validation_uuid son requeridos.');
+            || !is_string($validationUuid) || $validationUuid === '' || strlen($validationUuid)>36) {
+            return ['success'=>false,'code'=>400,'status'=>'INVALID_PAYLOAD','mensaje'=>'Campos de validación inválidos.'];
         }
-
-        // Resolver id_personal_resuelto
-        $idPersonalResuelto = $this->resolverPersonalId($conexion, $idDispositivo, $refExternaPersonal);
-        if (!$idPersonalResuelto) {
-            return array('success' => false, 'code' => 404, 'status' => 'WORKER_NOT_FOUND', 'message' => 'Trabajador no enrolado o no encontrado.');
-        }
-
-        $idDispositivo = (int)$idDispositivo;
-        $idEstacionResuelta = (int)$idEstacionResuelta;
-        $idPersonalResuelto = (int)$idPersonalResuelto;
-        $refExternaPersonal = (string)$refExternaPersonal;
-        $temporaryPin = (string)$temporaryPin;
-        $validationUuid = (string)$validationUuid;
-
-        mysqli_begin_transaction($conexion);
-
+        $device=(int)$idDispositivo; $station=(int)$idEstacionResuelta;
+        $validationUuid=strtolower($validationUuid);
+        $table='op_rh_v2_solicitudes_acceso_temporal';
+        $started=false;
         try {
-            // Serialize with request creation and canonical identity writers: device -> worker -> identity -> request.
-            $stmtDevice = $conexion->prepare('SELECT id, id_estacion, estado FROM op_rh_v2_dispositivos WHERE id = ? FOR UPDATE');
-            $stmtDevice->bind_param('i', $idDispositivo);
-            $stmtDevice->execute();
-            $device = $stmtDevice->get_result()->fetch_assoc();
-            $stmtDevice->close();
-            if (!$device || (int)$device['estado'] !== 1 || (int)$device['id_estacion'] !== $idEstacionResuelta) {
-                mysqli_rollback($conexion);
-                return array('success' => false, 'code' => 401, 'status' => 'UNAUTHORIZED', 'mensaje' => 'Dispositivo o estación no autorizados.');
+            TemporaryAccessPinIssuanceV11::begin($conexion); $started=true;
+            $deviceRow=TemporaryAccessPinValidationV11::one($conexion,'SELECT id,id_estacion,estado FROM op_rh_v2_dispositivos WHERE id = ? FOR UPDATE',[$device]);
+            if (!$deviceRow || (int)$deviceRow['estado']!==1 || (int)$deviceRow['id_estacion']!==$station
+                || ($idCredencial!==null && !$this->credentialIsActiveForDevice($conexion,(int)$idCredencial,$device))) {
+                $conexion->rollback();
+                return ['success'=>false,'code'=>401,'status'=>'UNAUTHORIZED','mensaje'=>'Dispositivo o credencial no autorizados.'];
             }
-
-            // Device Auth ran before this transaction; recheck its exact credential under the device lock.
-            if ($idCredencial !== null) {
-                $idCredencial = (int)$idCredencial;
-                if (!$this->credentialIsActiveForDevice($conexion, $idCredencial, $idDispositivo)) {
-                    mysqli_rollback($conexion);
-                    return array('success' => false, 'code' => 401, 'status' => 'UNAUTHORIZED', 'mensaje' => 'La credencial del dispositivo ya no está vigente.');
-                }
+            $ledger=new TemporaryAccessPinValidationV11($conexion,$device,$station);
+            $prior=$ledger->prior($validationUuid,$refExternaPersonal,$temporaryPin);
+            if ($prior!==null && !$prior['exact']) {
+                $conexion->rollback(); return TemporaryAccessPinValidationV11::failure('CONFLICT');
             }
-
-            // Recheck worker status, physical station, and the one current device identity in this transaction.
-            $scopeRequest = array(
-                'id_dispositivo' => $idDispositivo,
-                'id_estacion' => $idEstacionResuelta,
-                'id_personal_resuelto' => $idPersonalResuelto,
-                'referencia_externa_personal' => $refExternaPersonal
-            );
-            if (!TemporaryAccessRequestScopePrepared::verify($conexion, $scopeRequest, array($idEstacionResuelta))) {
-                mysqli_rollback($conexion);
-                return array('success' => false, 'code' => 403, 'status' => 'STATION_FORBIDDEN', 'mensaje' => 'Trabajador o dispositivo fuera del alcance vigente.');
+            // An exact admitted failure is replayed before the block and cannot penalize a second time.
+            if ($prior!==null && $prior['outcome']!=='VALID') {
+                $conexion->commit(); return TemporaryAccessPinValidationV11::failure($prior['outcome']);
             }
-
-            // Lost ACK is idempotent only for the original device, station, worker, external identity, and PIN.
-            $stmtAck = $conexion->prepare(
-                "SELECT request_uuid, id_dispositivo, id_estacion, referencia_externa_personal,
-                        id_personal_resuelto, pin_hash, punch_binding_state, linked_punch_event_uuid
-                 FROM op_rh_v2_solicitudes_acceso_temporal
-                 WHERE successful_validation_uuid = ? AND status = 'USED' LIMIT 1 FOR UPDATE"
-            );
-            $stmtAck->bind_param("s", $validationUuid);
-            $stmtAck->execute();
-            $resAck = $stmtAck->get_result();
-            if ($rowAck = $resAck->fetch_assoc()) {
-                $stmtAck->close();
-                $sameContext = (int)$rowAck['id_dispositivo'] === $idDispositivo
-                    && (int)$rowAck['id_estacion'] === $idEstacionResuelta
-                    && (int)$rowAck['id_personal_resuelto'] === $idPersonalResuelto
-                    && hash_equals((string)$rowAck['referencia_externa_personal'], $refExternaPersonal);
-                if (!$sameContext || !password_verify($temporaryPin, (string)$rowAck['pin_hash'])) {
-                    mysqli_rollback($conexion);
-                    return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'La validación ya fue consumida para otra solicitud o contexto.');
+            // Device lock protects validation state; successful UUID is also globally unique.
+            // Read the original canonical context before deciding whether a current block applies.
+            $ack=TemporaryAccessPinValidationV11::one($conexion,"SELECT * FROM $table WHERE successful_validation_uuid=? AND status='USED'",[$validationUuid]);
+            if ($ack!==null) {
+                $v11=in_array($ack['request_origin'],['MANAGER_DIRECT','BIOMETRIC_ALERT'],true);
+                $sameContext=($v11 || in_array($ack['request_origin'],['LEGACY_V1','LECTOR_REQUEST'],true)) && (int)$ack['id_dispositivo']===$device && (int)$ack['id_estacion']===$station && $v11===$pinOnly
+                    && ($pinOnly || hash_equals((string)$ack['referencia_externa_personal'],$refExternaPersonal));
+                if (!$sameContext || !password_verify($temporaryPin,(string)$ack['pin_hash'])) {
+                    $conexion->rollback(); return TemporaryAccessPinValidationV11::failure($prior===null && !$pinOnly?'USED':'CONFLICT');
                 }
-                $ackState = (string)($rowAck['punch_binding_state'] ?? '');
-                $ackLink = $rowAck['linked_punch_event_uuid'];
-                $ackStateConsistent = ($ackState === 'LEGACY_REVIEW' && $ackLink === null)
-                    || ($ackState === 'PENDING' && $ackLink === null)
-                    || ($ackState === 'LINKED' && is_string($ackLink) && $ackLink !== '');
-                if (!$ackStateConsistent) {
-                    mysqli_rollback($conexion);
-                    return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED',
-                        'mensaje' => 'La validación ya fue consumida y requiere revisión.');
+                // Legacy retains its current-scope verification. V1.1 exact successful replay
+                // returns the original reference, even if coverage subsequently changes.
+                if (!$pinOnly && !TemporaryAccessRequestScopePrepared::verify($conexion,$ack,[$station])) {
+                    $conexion->rollback(); return TemporaryAccessPinValidationV11::failure('SCOPE');
                 }
-                mysqli_commit($conexion);
-                return array(
-                    'success' => true,
-                    'code' => 200,
-                    'data' => array(
-                        'code' => 200,
-                        'status' => 'VALID',
-                        'request_uuid' => $rowAck['request_uuid'],
-                        'validation_uuid' => $validationUuid,
-                        'id_personal_resuelto' => intval($rowAck['id_personal_resuelto']),
-                        'mensaje' => 'Código temporal validado exitosamente (Reintento por Lost ACK). Registre el PunchEvent.'
-                    )
-                );
+                $locked=TemporaryAccessPinValidationV11::one($conexion,"SELECT * FROM $table WHERE id=? FOR UPDATE",[(int)$ack['id']]);
+                if (!$locked || $locked['status']!=='USED' || $locked['successful_validation_uuid']!==$ack['successful_validation_uuid']
+                    || !self::validationBindingConsistent($locked,$pinOnly)) {
+                    $conexion->rollback(); return TemporaryAccessPinValidationV11::failure('USED');
+                }
+                if ($prior===null) $ledger->record($validationUuid,$refExternaPersonal,$temporaryPin,'VALID');
+                $conexion->commit(); return self::validationSuccess($locked,$validationUuid,$pinOnly);
             }
-            $stmtAck->close();
-
-            // Select current authorization before consulting consumption history, so old USED rows
-            // cannot shadow a later PIN for the same worker.
-            $stmtCandidate = $conexion->prepare(
-                "SELECT id, request_uuid, id_dispositivo, id_estacion, referencia_externa_personal,
-                        id_personal_resuelto, pin_hash, pin_failed_attempts, pin_expires_at_utc,
-                        (pin_expires_at_utc <= UTC_TIMESTAMP(6)) AS pin_expired
-                 FROM op_rh_v2_solicitudes_acceso_temporal
-                 WHERE id_dispositivo = ? AND id_estacion = ? AND id_personal_resuelto = ?
-                   AND referencia_externa_personal = ? AND status = 'AUTHORIZED'
-                 ORDER BY id DESC FOR UPDATE"
-            );
-            $stmtCandidate->bind_param("iiis", $idDispositivo, $idEstacionResuelta, $idPersonalResuelto, $refExternaPersonal);
-            $stmtCandidate->execute();
-            $candidateRows = $stmtCandidate->get_result()->fetch_all(MYSQLI_ASSOC);
-            $stmtCandidate->close();
-
-            $rowCandidate = null;
-            foreach ($candidateRows as $candidate) {
-                if ((int)$candidate['pin_expired'] === 1) {
-                    $stmtExpire = $conexion->prepare("UPDATE op_rh_v2_solicitudes_acceso_temporal SET status = 'EXPIRED' WHERE id = ? AND status = 'AUTHORIZED'");
-                    $stmtExpire->bind_param('i', $candidate['id']);
-                    $stmtExpire->execute();
-                    $stmtExpire->close();
-                    continue;
-                }
-                if ($rowCandidate !== null) {
-                    mysqli_rollback($conexion);
-                    return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'Existe más de una autorización vigente para el trabajador.');
-                }
-                $rowCandidate = $candidate;
+            if ($prior!==null) throw new RuntimeException('TEMPORARY_VALIDATION_ACK_INCONSISTENT');
+            if ($pinOnly && !TemporaryAccessV11Configuration::enabled('pin_only')) {
+                $conexion->rollback(); return ['success'=>false,'code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE','mensaje'=>'Validación temporal no disponible.'];
             }
-
-            if ($rowCandidate && password_verify($temporaryPin, (string)$rowCandidate['pin_hash'])) {
-                // Conditional transition is the final single-use guard in addition to row/device locks.
-                $stmtUse = $conexion->prepare(
-                    "UPDATE op_rh_v2_solicitudes_acceso_temporal
-                     SET status = 'USED', successful_validation_uuid = ?, used_at_utc = UTC_TIMESTAMP(6),
-                         punch_binding_state = 'PENDING', linked_punch_event_uuid = NULL
-                     WHERE id = ? AND status = 'AUTHORIZED' AND successful_validation_uuid IS NULL
-                       AND punch_binding_state = 'LEGACY_REVIEW' AND linked_punch_event_uuid IS NULL
-                       AND pin_expires_at_utc > UTC_TIMESTAMP(6)"
-                );
-                $stmtUse->bind_param('si', $validationUuid, $rowCandidate['id']);
-                $stmtUse->execute();
-                $consumed = $stmtUse->affected_rows === 1;
-                $stmtUse->close();
-                if (!$consumed) {
-                    $stmtState = $conexion->prepare(
-                        "SELECT status, (pin_expires_at_utc <= UTC_TIMESTAMP(6)) AS pin_expired
-                         FROM op_rh_v2_solicitudes_acceso_temporal WHERE id = ? FOR UPDATE"
-                    );
-                    $stmtState->bind_param('i', $rowCandidate['id']);
-                    $stmtState->execute();
-                    $state = $stmtState->get_result()->fetch_assoc();
-                    $stmtState->close();
-                    if ($state && $state['status'] === 'AUTHORIZED' && (int)$state['pin_expired'] === 1) {
-                        $stmtExpire = $conexion->prepare("UPDATE op_rh_v2_solicitudes_acceso_temporal SET status = 'EXPIRED' WHERE id = ? AND status = 'AUTHORIZED'");
-                        $stmtExpire->bind_param('i', $rowCandidate['id']);
-                        $stmtExpire->execute();
-                        $stmtExpire->close();
-                        mysqli_commit($conexion);
-                        return array('success' => false, 'code' => 400, 'status' => 'EXPIRED', 'mensaje' => 'El código temporal ha expirado.');
+            $retry=$ledger->retryAfter();
+            if ($retry>0) {
+                $conexion->commit(); return ['success'=>false,'code'=>429,'status'=>'PIN_INPUT_RATE_LIMITED','retry_after'=>$retry,'mensaje'=>'Intente nuevamente después del tiempo indicado.'];
+            }
+            $fail=static function(string $outcome) use ($ledger,$conexion,$validationUuid,$refExternaPersonal,$temporaryPin): array {
+                $ledger->record($validationUuid,$refExternaPersonal,$temporaryPin,$outcome);
+                $conexion->commit(); return TemporaryAccessPinValidationV11::failure($outcome);
+            };
+            $rowCandidate=null;
+            if ($pinOnly) {
+                $ring=TemporaryAccessV11Configuration::keyRing('pin_lookup')['keys'];
+                $activeKeys=TemporaryAccessPinValidationV11::all($conexion,"SELECT DISTINCT pin_lookup_key_id FROM $table WHERE id_dispositivo=? AND id_estacion=? AND status='AUTHORIZED' AND pin_expires_at_utc>UTC_TIMESTAMP(6) AND request_origin IN ('MANAGER_DIRECT','BIOMETRIC_ALERT')",[$device,$station]);
+                foreach ($activeKeys as $keyRow) if (!isset($ring[$keyRow['pin_lookup_key_id']])) throw new RuntimeException('TEMPORARY_LOOKUP_KEY_UNAVAILABLE');
+                $matches=[];
+                foreach ($ring as $keyId=>$key) {
+                    $digest=TemporaryAccessPinIssuanceV11::digest($key,$device,$station,$temporaryPin);
+                    foreach (TemporaryAccessPinValidationV11::all($conexion,"SELECT * FROM $table WHERE id_dispositivo=? AND id_estacion=? AND pin_lookup_key_id=? AND pin_lookup_hmac=? AND status='AUTHORIZED' AND request_origin IN ('MANAGER_DIRECT','BIOMETRIC_ALERT') AND pin_expires_at_utc>UTC_TIMESTAMP(6)",[$device,$station,$keyId,$digest]) as $row) $matches[(int)$row['id']]=$row;
+                }
+                if (count($matches)!==1) return $fail('UNAVAILABLE');
+                $rowCandidate=reset($matches);
+                if (!password_verify($temporaryPin,(string)$rowCandidate['pin_hash'])) return $fail('UNAVAILABLE');
+                try {$eligible=TemporaryAccessRequestScopePrepared::verifyV11Device($conexion,$rowCandidate,$station);}
+                catch (RuntimeException $e) {if ($e->getMessage()!=='STATION_SCOPE_DENIED') throw $e; $eligible=false;}
+                if (!$eligible) return $fail('UNAVAILABLE');
+                // After identity/coverage locks, lock and reread the exact candidate.
+                $selected=$rowCandidate;
+                $rowCandidate=TemporaryAccessPinValidationV11::one($conexion,"SELECT *, (pin_expires_at_utc<=UTC_TIMESTAMP(6)) AS pin_expired FROM $table WHERE id=? FOR UPDATE",[(int)$selected['id']]);
+                if (!$rowCandidate || (int)$rowCandidate['id_dispositivo']!==$device || (int)$rowCandidate['id_estacion']!==$station
+                    || (int)$rowCandidate['id_personal_resuelto']!==(int)$selected['id_personal_resuelto'] || !hash_equals((string)$rowCandidate['referencia_externa_personal'],(string)$selected['referencia_externa_personal'])
+                    || $rowCandidate['request_uuid']!==$selected['request_uuid'] || $rowCandidate['request_origin']!==$selected['request_origin'] || $rowCandidate['status']!=='AUTHORIZED' || (int)$rowCandidate['pin_expired']!==0
+                    || !password_verify($temporaryPin,(string)$rowCandidate['pin_hash'])) return $fail('UNAVAILABLE');
+            } else {
+                $worker=$this->resolverPersonalId($conexion,$device,$refExternaPersonal);
+                if (!$worker) return $fail('NO_WORKER');
+                $scope=['id_dispositivo'=>$device,'id_estacion'=>$station,'id_personal_resuelto'=>$worker,'referencia_externa_personal'=>$refExternaPersonal];
+                if (!TemporaryAccessRequestScopePrepared::verify($conexion,$scope,[$station])) return $fail('SCOPE');
+                // Legacy selects only legacy rows: it cannot penalize an unrelated V1.1 authorization.
+                $candidates=TemporaryAccessPinValidationV11::all($conexion,"SELECT *, (pin_expires_at_utc<=UTC_TIMESTAMP(6)) AS pin_expired FROM $table WHERE id_dispositivo=? AND id_estacion=? AND id_personal_resuelto=? AND referencia_externa_personal=? AND status='AUTHORIZED' AND request_origin IN ('LEGACY_V1','LECTOR_REQUEST') ORDER BY id FOR UPDATE",[$device,$station,$worker,$refExternaPersonal]);
+                foreach ($candidates as $candidate) {
+                    if ((int)$candidate['pin_expired']===1) {
+                        TemporaryAccessPinValidationV11::execute($conexion,"UPDATE $table SET status='EXPIRED',pin_lookup_key_id=NULL,pin_lookup_hmac=NULL WHERE id=? AND status='AUTHORIZED'",[(int)$candidate['id']])->close(); continue;
                     }
-                    mysqli_rollback($conexion);
-                    return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'El código temporal ya fue utilizado o expiró.');
+                    if ($rowCandidate!==null) return $fail('USED');
+                    $rowCandidate=$candidate;
                 }
-
-                mysqli_commit($conexion);
-                return array(
-                    'success' => true,
-                    'code' => 200,
-                    'data' => array(
-                        'code' => 200,
-                        'status' => 'VALID',
-                        'request_uuid' => $rowCandidate['request_uuid'],
-                        'validation_uuid' => $validationUuid,
-                        'id_personal_resuelto' => (int)$rowCandidate['id_personal_resuelto'],
-                        'mensaje' => 'Código temporal validado exitosamente. Registre el PunchEvent.'
-                    )
-                );
+                if (!$rowCandidate || !password_verify($temporaryPin,(string)$rowCandidate['pin_hash'])) {
+                    if ($this->matchesRecentUsedPin($conexion,$device,$station,$worker,$refExternaPersonal,$temporaryPin,$validationUuid)) return $fail('USED');
+                    if (!$rowCandidate) return $fail('EXPIRED');
+                    $failed=(int)$rowCandidate['pin_failed_attempts']+1;
+                    $next=$failed>=self::PIN_MAX_ATTEMPTS?'LOCKED':'AUTHORIZED';
+                    $stmt=TemporaryAccessPinValidationV11::execute($conexion,"UPDATE $table SET pin_failed_attempts=?,status=?,pin_lookup_key_id=IF(?='LOCKED',NULL,pin_lookup_key_id),pin_lookup_hmac=IF(?='LOCKED',NULL,pin_lookup_hmac) WHERE id=? AND status='AUTHORIZED'",[$failed,$next,$next,$next,(int)$rowCandidate['id']]);
+                    $updated=$stmt->affected_rows===1;$stmt->close();if (!$updated) throw new RuntimeException('TEMPORARY_ATTEMPT_UPDATE_FAILED');
+                    return $fail($next==='LOCKED'?'LOCKED':'BAD_PIN_'.(self::PIN_MAX_ATTEMPTS-$failed));
+                }
             }
-
-            // A consumed PIN is recognized only by verifying its hash inside the same device/worker/station/reference scope.
-            if ($this->matchesRecentUsedPin($conexion, $idDispositivo, $idEstacionResuelta, $idPersonalResuelto, $refExternaPersonal, $temporaryPin, $validationUuid)) {
-                mysqli_commit($conexion);
-                return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'El código temporal ya fue utilizado.');
-            }
-
-            if (!$rowCandidate) {
-                mysqli_commit($conexion);
-                return array(
-                    'success' => false,
-                    'code' => 400,
-                    'status' => 'EXPIRED',
-                    'mensaje' => 'No existe una solicitud autorizada activa o el código temporal ha expirado.'
-                );
-            }
-
-            // 4. Wrong PIN increments only the currently selected authorization, under its row lock.
-            $failed = (int)$rowCandidate['pin_failed_attempts'] + 1;
-            $remaining = max(0, self::PIN_MAX_ATTEMPTS - $failed);
-            $nextStatus = $failed >= self::PIN_MAX_ATTEMPTS ? 'LOCKED' : 'AUTHORIZED';
-            $stmtAtt = $conexion->prepare(
-                "UPDATE op_rh_v2_solicitudes_acceso_temporal SET pin_failed_attempts = ?, status = ?
-                 WHERE id = ? AND status = 'AUTHORIZED'"
-            );
-            $stmtAtt->bind_param('isi', $failed, $nextStatus, $rowCandidate['id']);
-            $stmtAtt->execute();
-            $updated = $stmtAtt->affected_rows === 1;
-            $stmtAtt->close();
-            if (!$updated) {
-                mysqli_rollback($conexion);
-                return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'La autorización ya no está disponible.');
-            }
-            mysqli_commit($conexion);
-            if ($failed >= self::PIN_MAX_ATTEMPTS) return array('success' => false, 'code' => 403, 'status' => 'LOCKED', 'mensaje' => 'Código bloqueado por superar el límite de intentos fallidos.');
-            return array('success' => false, 'code' => 400, 'status' => 'INVALID_PIN', 'attempts_remaining' => $remaining, 'mensaje' => 'PIN temporal incorrecto.');
+            // Conditional single-use transition; attempt record and binding are committed together.
+            $stmt=TemporaryAccessPinValidationV11::execute($conexion,"UPDATE $table SET status='USED',pin_lookup_key_id=NULL,pin_lookup_hmac=NULL,successful_validation_uuid=?,used_at_utc=UTC_TIMESTAMP(6),punch_binding_state='PENDING',linked_punch_event_uuid=NULL WHERE id=? AND status='AUTHORIZED' AND successful_validation_uuid IS NULL AND punch_binding_state='LEGACY_REVIEW' AND linked_punch_event_uuid IS NULL AND pin_expires_at_utc>UTC_TIMESTAMP(6)",[$validationUuid,(int)$rowCandidate['id']]);
+            $consumed=$stmt->affected_rows===1;$stmt->close();
+            if (!$consumed) return $fail($pinOnly?'UNAVAILABLE':'USED');
+            $ledger->record($validationUuid,$refExternaPersonal,$temporaryPin,'VALID');
+            $conexion->commit(); return self::validationSuccess($rowCandidate,$validationUuid,$pinOnly);
         } catch (Throwable $e) {
-            mysqli_rollback($conexion);
-            if ((int)$e->getCode() === 1062) {
-                return array('success' => false, 'code' => 409, 'status' => 'ALREADY_USED', 'mensaje' => 'La validación ya fue consumida para otra solicitud o contexto.');
-            }
-            return array('success' => false, 'code' => 500, 'status' => 'INTERNAL_ERROR', 'message' => 'Error transaccional al validar PIN temporal.');
+            if ($started) $conexion->rollback();
+            if ((int)$e->getCode()===1062) return TemporaryAccessPinValidationV11::failure('CONFLICT');
+            return ['success'=>false,'code'=>503,'status'=>'TEMPORARY_PIN_UNAVAILABLE','mensaje'=>'Validación temporal no disponible.'];
         }
+    }
+
+    private static function validationBindingConsistent(array $row,bool $pinOnly): bool {
+        $state=$row['punch_binding_state']??'';$link=$row['linked_punch_event_uuid']??null;
+        return ($state==='PENDING' && $link===null) || ($state==='LINKED' && is_string($link) && $link!=='')
+            || (!$pinOnly && $state==='LEGACY_REVIEW' && $link===null);
+    }
+
+    private static function validationSuccess(array $row,string $uuid,bool $pinOnly): array {
+        $data=['code'=>200,'status'=>'VALID','request_uuid'=>$row['request_uuid'],'validation_uuid'=>$uuid,'mensaje'=>'Código temporal validado. Registre el PunchEvent.'];
+        if ($pinOnly) $data['external_worker_reference']=$row['referencia_externa_personal'];
+        else $data['id_personal_resuelto']=(int)$row['id_personal_resuelto'];
+        return ['success'=>true,'code'=>200,'data'=>$data];
     }
 
     private function matchesRecentUsedPin($conexion, int $idDispositivo, int $idEstacion, int $idPersonal, string $referenciaExterna, string $pin, string $validationUuid): bool {
@@ -839,6 +855,7 @@ class TemporaryAccessV2Service {
             "SELECT pin_hash FROM op_rh_v2_solicitudes_acceso_temporal
              WHERE id_dispositivo = ? AND id_estacion = ? AND id_personal_resuelto = ?
                AND referencia_externa_personal = ? AND status = 'USED'
+               AND request_origin IN ('LEGACY_V1','LECTOR_REQUEST')
                AND successful_validation_uuid IS NOT NULL AND successful_validation_uuid <> ?
              ORDER BY used_at_utc DESC"
         );
@@ -871,7 +888,7 @@ class TemporaryAccessV2Service {
 
     private function expireRequestsForIdentity($conexion, int $idDispositivo, int $idPersonalResuelto): void {
         $stmt = $conexion->prepare(
-            "UPDATE op_rh_v2_solicitudes_acceso_temporal SET status = 'EXPIRED'
+            "UPDATE op_rh_v2_solicitudes_acceso_temporal SET status = 'EXPIRED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL
              WHERE id_dispositivo = ? AND id_personal_resuelto = ?
                AND ((status = 'PENDING' AND request_expires_at_utc <= UTC_TIMESTAMP(6))
                  OR (status = 'AUTHORIZED' AND pin_expires_at_utc <= UTC_TIMESTAMP(6)))"
@@ -890,14 +907,14 @@ class TemporaryAccessV2Service {
         // Expirar PENDING vencidas
         $conexion->query(
             "UPDATE op_rh_v2_solicitudes_acceso_temporal 
-             SET status = 'EXPIRED' 
+             SET status = 'EXPIRED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL
              WHERE status = 'PENDING' AND request_expires_at_utc <= '$nowUtcStr'"
         );
 
         // Expirar AUTHORIZED con PIN vencido
         $conexion->query(
             "UPDATE op_rh_v2_solicitudes_acceso_temporal 
-             SET status = 'EXPIRED' 
+             SET status = 'EXPIRED', pin_lookup_key_id=NULL, pin_lookup_hmac=NULL
              WHERE status = 'AUTHORIZED' AND pin_expires_at_utc <= '$nowUtcStr'"
         );
     }

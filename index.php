@@ -405,7 +405,57 @@ if ($is_valid_route) {
         $controllerTemp = new TemporaryAccessV2Controller();
         $count = count($partes_ruta);
 
-        if ($count == 5 && $partes_ruta[4] === 'requests') {
+        if ($count == 8
+            && $partes_ruta[4] === 'biometric-alerts'
+            && $partes_ruta[7] === 'authorize') {
+            if ($server_method === 'POST') {
+                $controllerTemp->handleBiometricAlertAuthorize(
+                    $partes_ruta[5],
+                    $partes_ruta[6]
+                );
+            } else {
+                http_response_code(405);
+                header('Allow: POST');
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode([
+                    'code' => 405,
+                    'status' => 'METHOD_NOT_ALLOWED'
+                ]);
+            }
+            exit;
+        }
+
+        if ($count == 8 && $partes_ruta[4] === 'biometric-alerts' && in_array($partes_ruta[7], ['reject','cancel'], true)) {
+            if ($server_method === 'POST') $controllerTemp->handleBiometricAlertDecision($partes_ruta[5], $partes_ruta[6], $partes_ruta[7]);
+            else { http_response_code(405); header('Allow: POST'); header('Content-Type: application/json; charset=utf-8'); echo json_encode(['code'=>405,'status'=>'METHOD_NOT_ALLOWED']); }
+            exit;
+        } else if ($count == 5 && $partes_ruta[4] === 'biometric-alerts') {
+            if ($server_method === 'POST') $controllerTemp->handleBiometricAlertCreate();
+            else { http_response_code(405); header('Allow: POST'); header('Content-Type: application/json; charset=utf-8'); echo json_encode(['code'=>405,'status'=>'METHOD_NOT_ALLOWED']); }
+            exit;
+        } else if ($count == 6 && $partes_ruta[4] === 'biometric-alerts' && $partes_ruta[5] === 'challenge') {
+            if ($server_method === 'POST') {
+                $controllerTemp->handleBiometricAlertChallenge();
+            } else {
+                http_response_code(405);
+                header('Allow: POST');
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(['code'=>405,'status'=>'METHOD_NOT_ALLOWED']);
+            }
+            exit;
+        } else if ($count == 5 && $partes_ruta[4] === 'direct-authorizations') {
+            if ($server_method === 'POST') {
+                // POST /api/v2/temporary-access/direct-authorizations
+                $controllerTemp->handleDirectAuthorization();
+                exit;
+            } else {
+                http_response_code(405);
+                header('Allow: POST');
+                header('Content-Type: application/json; charset=utf-8');
+                echo json_encode(["code" => 405, "status" => "METHOD_NOT_ALLOWED", "mensaje" => "Método no permitido."], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+        } else if ($count == 5 && $partes_ruta[4] === 'requests') {
             if ($server_method === 'POST') {
                 // 1. POST /api/v2/temporary-access/requests
                 $controllerTemp->handleCreateRequest();

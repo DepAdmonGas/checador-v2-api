@@ -441,6 +441,95 @@ final class WorkplaceCoverageService
     /** Addendum opt-in resolution; ordinary ScheduleResolutionService is not changed. */
     public function resolveWorkerEffective(int $workerId, string $localDate, array $authenticatedUser): array
     {
+        return $this->resolveWorkerEffectiveCore($workerId, $localDate, $authenticatedUser);
+    }
+
+    /**
+     * PIN V1.1 eligibility boundary; never expose as a public HTTP action.
+     * Caller owns the transaction and has locked the device, worker and identity.
+     * Origin need not be in the manager's scope: the approved coverage must
+     * attest that origin, and both physical mappings must remain valid.
+     * Owner approved destination-only administrative scope; integration and
+     * concurrent-writer validation remain pending.
+     */
+    public function allowsTemporaryAccessAtDevice(int $actorId, int $workerId, int $deviceId): bool
+    {
+        $transaction = $this->db->query('SELECT @@in_transaction AS active')->fetch_assoc();
+        if ((int)($transaction['active'] ?? 0) !== 1) {
+            throw new RuntimeException('TRANSACTION_REQUIRED');
+        }
+        if ($actorId < 1 || $workerId < 1 || $deviceId < 1) return false;
+
+        // The actor ID comes only from the authenticated server context.
+        // Re-resolve the active user and inherited permission inside the transaction.
+        $auth = Portal3JwtAuthHelper::authorizeTemporaryAccessInheritedPrepared(
+            $this->db, ['user_id' => $actorId], 'editar'
+        );
+        if (empty($auth['success'])) return false;
+        $stmt = $this->db->prepare('SELECT id_estacion FROM op_rh_v2_dispositivos WHERE id=? AND estado=1 FOR UPDATE');
+        $stmt->bind_param('i', $deviceId);
+        $stmt->execute();
+        $device = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $physical = (int)($device['id_estacion'] ?? 0);
+        if ($physical < 1 || !in_array($physical, $auth['authorized_physical_station_ids'] ?? [], true)) return false;
+        $target = WorkplacePhysicalStationResolver::resolveCanonicalLocality($this->db, $physical);
+        if ($target === null || !in_array($target, $auth['authorized_stations'] ?? [], true)) return false;
+        return $this->resolveTemporaryAccessDeviceWorkplace($workerId, $target, $physical);
+    }
+
+    /** Internal Device Auth validation only: caller holds device, worker and identity
+     * locks and has selected a canonical V1.1 authorization for this device.
+     * This grants no human coverage permission and is not a public route.
+     */
+    public function allowsTemporaryAccessValidationAtDevice(int $workerId, int $deviceId): bool
+    {
+        if ((int)$this->db->query('SELECT @@in_transaction AS active')->fetch_assoc()['active'] !== 1) {
+            throw new RuntimeException('TRANSACTION_REQUIRED');
+        }
+        $stmt = $this->db->prepare('SELECT id_estacion FROM op_rh_v2_dispositivos WHERE id=? AND estado=1 FOR UPDATE');
+        $stmt->bind_param('i', $deviceId);
+        $stmt->execute();
+        $device = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $physical = (int)($device['id_estacion'] ?? 0);
+        if ($workerId < 1 || $physical < 1) return false;
+        $target = WorkplacePhysicalStationResolver::resolveCanonicalLocality($this->db, $physical);
+        return $target !== null && $this->resolveTemporaryAccessDeviceWorkplace($workerId, $target, $physical);
+    }
+
+    private function resolveTemporaryAccessDeviceWorkplace(int $workerId, int $target, int $physical): bool
+    {
+        $this->lockWorker($workerId);
+        $localDate = $this->workplaceToday($target);
+
+        // Only this internal caller can supply this alternative authorization.
+        // It cannot be chosen by HTTP payload or by the public resolver.
+        $authorizeCoverage = function (int $home, array $coverage) use ($target, $physical): array {
+            $destination = (int)($coverage['id_coverage_workplace'] ?? 0);
+            $originPhysical = WorkplacePhysicalStationResolver::resolve($this->db, $home);
+            $destinationPhysical = WorkplacePhysicalStationResolver::resolve($this->db, $destination);
+            $allowed = $home > 0 && $home !== $destination
+                && $destination === $target && $originPhysical !== null
+                && $destinationPhysical === $physical
+                && (int)($coverage['approved_by_usuario_id'] ?? 0) > 0
+                && ($coverage['status'] ?? null) === 'AUTHORIZED'
+                && (($coverage['id_home_physical_station'] ?? null) === null
+                    || (int)$coverage['id_home_physical_station'] === $originPhysical)
+                && (($coverage['id_coverage_physical_station'] ?? null) === null
+                    || (int)$coverage['id_coverage_physical_station'] === $destinationPhysical);
+            return ['success' => $allowed, 'status' => $allowed ? 'AUTHORIZED' : 'STATION_SCOPE_DENIED'];
+        };
+        $resolved = $this->resolveWorkerEffectiveCore($workerId, $localDate, [], $authorizeCoverage);
+        if (($resolved['estado_jornada'] ?? 'UNKNOWN') === 'UNKNOWN') return false;
+        $effective = (int)($resolved['effective_workplace_id'] ?? $resolved['coverage']['effective_workplace_id'] ?? 0);
+        return $effective === $target;
+    }
+
+    /** Shared resolution. Public human/CLI authorization is unchanged. */
+    private function resolveWorkerEffectiveCore(
+        int $workerId, string $localDate, array $authenticatedUser, ?callable $authorizeCoverage = null
+    ): array {
         $this->assertReady();
         if ($workerId < 1 || !self::isDate($localDate)) throw new InvalidArgumentException('INVALID_RESOLUTION_SPECIFICATION');
         $home = $this->resolveHomeMembershipAtDate($workerId, $localDate);
@@ -475,7 +564,9 @@ final class WorkplaceCoverageService
         if ((int)$coverage['id_home_workplace'] !== $homeId || (int)$coverage['id_home_membership_version'] !== $membershipId) {
             return ['id_personal' => $workerId, 'fecha_local' => $localDate, 'estado_jornada' => 'UNKNOWN', 'reason' => 'COVERAGE_HOME_MEMBERSHIP_MISMATCH'];
         }
-        if (($authenticatedUser['principal_type'] ?? null) === 'SERVICE') {
+        if ($authorizeCoverage !== null) {
+            $authz = $authorizeCoverage($homeId, $coverage);
+        } elseif (($authenticatedUser['principal_type'] ?? null) === 'SERVICE') {
             $authz = WorkplaceCoverageAuthorizationService::authorizeService(
                 $this->db,
                 $authenticatedUser,
