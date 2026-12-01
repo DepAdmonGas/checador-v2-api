@@ -1,0 +1,44 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__.'/../modelo/v2/TemporaryAccessV11Repository.php';
+$socket = getenv('V11_FIXTURE_SOCKET');
+if (!is_string($socket) || !preg_match('~^/tmp/checador-v11-persistence-[A-Za-z0-9]+/socket/mysql\.sock$~D', $socket)) throw new RuntimeException('REFUSED_NON_FIXTURE_SOCKET');
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$a = new mysqli('localhost','fixture_runtime','fixture-only','fixture_v11_upgrade',0,$socket);
+$b = new mysqli('localhost','fixture_runtime','fixture-only','fixture_v11_upgrade',0,$socket);
+$id = $a->query('SELECT DATABASE() db, @@port port, @@skip_networking network, VERSION() version')->fetch_assoc();
+if ($id['db'] !== 'fixture_v11_upgrade' || (int)$id['port'] !== 0 || (int)$id['network'] !== 1 || !str_starts_with($id['version'],'10.11.19')) throw new RuntimeException('REFUSED_SERVER_IDENTITY');
+$pass=0; $fail=0;
+$check=static function(bool $ok,string $label) use (&$pass,&$fail): void { echo ($ok?'PASS ':'FAIL ').$label.PHP_EOL; if($ok) $pass++; else $fail++; };
+$check((int)$a->query('SELECT CONNECTION_ID() AS id')->fetch_assoc()['id'] !== (int)$b->query('SELECT CONNECTION_ID() AS id')->fetch_assoc()['id'], 'independent MariaDB connections');
+$u='00000000-0000-4000-8000-000000000001'; $g='00000000-0000-4000-8000-000000000002';
+$insert=static function(mysqli $db,int $device,string $uuid,string $group):void {
+ $s=$db->prepare("INSERT INTO op_rh_v2_temporary_access_biometric_alerts(alert_uuid,attempt_group_uuid,id_dispositivo,id_estacion,failed_capture_count,elapsed_monotonic_ms,payload_hmac,payload_hmac_key_id,status,received_at_utc,expires_at_utc) VALUES(?,?,?,1,3,100,UNHEX(REPEAT('ab',32)),'fixture','OPEN',UTC_TIMESTAMP(6),DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 30 MINUTE))");
+ $s->bind_param('ssi',$uuid,$group,$device); $s->execute(); $s->close();
+};
+$historical=$a->query('SELECT request_uuid,punch_binding_state,linked_punch_event_uuid,request_origin FROM op_rh_v2_solicitudes_acceso_temporal ORDER BY request_uuid')->fetch_all(MYSQLI_ASSOC);
+$check(count($historical)===2 && $historical[0]['punch_binding_state']==='LINKED' && $historical[0]['linked_punch_event_uuid']==='event-original' && $historical[1]['punch_binding_state']==='PENDING' && $historical[1]['linked_punch_event_uuid']===null && $historical[0]['request_origin']==='LEGACY_V1','historic PENDING and LINKED preserved');
+$insert($a,1,$u,$g); $insert($a,2,$u,$g);
+$repo=new TemporaryAccessV11Repository($a); $a->begin_transaction();
+$check((int)$repo->lockDevice(1)['id']===1,'device lock');
+$one=$repo->lockAlert(1,$u); $two=$repo->lockAlert(2,$u);
+$check((int)$one['id_dispositivo']===1 && (int)$two['id_dispositivo']===2,'same UUID distinct device identity');
+$b->query('SET SESSION innodb_lock_wait_timeout=1'); $b->begin_transaction();
+try { (new TemporaryAccessV11Repository($b))->lockDevice(1); $blocked=false; } catch (mysqli_sql_exception $e) { $blocked=$e->getCode()===1205; }
+$b->rollback(); $check($blocked,'second connection cannot acquire held device lock');
+$check($repo->resolveAlert(1,$u,'REJECTED',7,null),'OPEN to REJECTED');
+$check(!$repo->resolveAlert(1,$u,'CANCELLED',7,null),'terminal transition denied');
+$a->rollback(); $a->begin_transaction(); $repo->lockDevice(1); $check($repo->lockAlert(1,$u)['status']==='OPEN','rollback restores OPEN');
+$check($repo->resolveAlert(1,$u,'CANCELLED',7,null),'OPEN to CANCELLED'); $a->commit();
+$b->begin_transaction(); $r2=new TemporaryAccessV11Repository($b); $r2->lockDevice(1); $check($r2->lockAlert(1,$u)['status']==='CANCELLED' && $r2->lockAlert(2,$u)['status']==='OPEN','commit preserves other device'); $b->rollback();
+$b->begin_transaction(); $r2->lockDevice(2); $r2->lockAlert(2,$u); $check($r2->resolveAlert(2,$u,'LINKED_AUTHORIZED',7,'linked-request'), 'OPEN to LINKED_AUTHORIZED'); $b->commit();
+try { $a->query("UPDATE op_rh_v2_temporary_access_biometric_alerts SET linked_request_uuid='linked-request' WHERE id_dispositivo=1 AND alert_uuid='$u'"); $dup=false; } catch(mysqli_sql_exception $e) { $dup=$e->getCode()===1062; } $check($dup,'linked authorization unique');
+try { $insert($a,1,$u,'00000000-0000-4000-8000-000000000003'); $dup=false; } catch(mysqli_sql_exception $e) { $dup=$e->getCode()===1062; } $check($dup,'duplicate device UUID rejected');
+try { $insert($a,1,'00000000-0000-4000-8000-000000000004',$g); $dup=false; } catch(mysqli_sql_exception $e) { $dup=$e->getCode()===1062; } $check($dup,'duplicate group rejected per device');
+$expired='00000000-0000-4000-8000-000000000005';
+$insert($a,1,$expired,'00000000-0000-4000-8000-000000000006');
+$a->query("UPDATE op_rh_v2_temporary_access_biometric_alerts SET expires_at_utc=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 SECOND) WHERE id_dispositivo=1 AND alert_uuid='$expired'");
+$a->begin_transaction(); $repo->lockDevice(1); $repo->lockAlert(1,$expired); $check(!$repo->resolveAlert(1,$expired,'REJECTED',7,null),'expired alert transition denied'); $a->rollback();
+try { $repo->lockDevice(1); $guard=false; } catch(RuntimeException $e) { $guard=$e->getMessage()==='TEMPORARY_V11_TRANSACTION_REQUIRED'; } $check($guard,'transaction required');
+try { $a->query('DELETE FROM op_rh_v2_temporary_access_biometric_alerts'); $denied=false; } catch(mysqli_sql_exception $e) { $denied=in_array($e->getCode(),[1142,1044],true); } $check($denied,'runtime DELETE denied');
+echo "ASSERTIONS_PASS=$pass FAIL=$fail\n"; exit($fail ? 1 : 0);

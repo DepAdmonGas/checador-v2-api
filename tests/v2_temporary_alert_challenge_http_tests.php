@@ -1,0 +1,26 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__.'/../modelo/v2/TemporaryAccessAlertChallengeV11.php';
+$a=getenv('V11_CHALLENGE_URL_A'); $b=getenv('V11_CHALLENGE_URL_B'); $c=getenv('V11_CHALLENGE_URL_C'); $d=getenv('V11_CHALLENGE_URL_D'); $e=getenv('V11_CHALLENGE_URL_E');
+foreach([$a,$b,$c,$d,$e] as $url) if(!is_string($url)||!preg_match('~^http://127\.0\.0\.1:[0-9]+/api/v2/temporary-access/biometric-alerts/challenge$~D',$url)) throw new RuntimeException('REFUSED_NON_LOOPBACK');
+$pass=0;$fail=0;$check=static function(bool $ok,string $label)use(&$pass,&$fail):void {echo ($ok?'PASS ':'FAIL ').$label.PHP_EOL; if($ok)$pass++;else $fail++;};
+$make=static function(string $url,string $body,array $headers):CurlHandle { $c=curl_init($url);curl_setopt_array($c,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>$body,CURLOPT_HTTPHEADER=>$headers,CURLOPT_TIMEOUT=>10]);return $c;};
+$send=static function(CurlHandle $c):array {$body=curl_exec($c);$status=curl_getinfo($c,CURLINFO_RESPONSE_CODE);if($body===false)throw new RuntimeException('HTTP_CONNECTION_FAILED');curl_close($c);return [$status,json_decode($body,true)];};
+$h=['Content-Type: application/json','X-Device-Id: 1','X-Credential-Key: fixture-key','Authorization: Bearer synthetic-device-secret'];
+$uuid='00000000-0000-4000-8000-000000000001';$body=json_encode(['alert_uuid'=>$uuid]);
+[$code,$response]=$send($make($c,$body,$h));$check($code===503,'disabled gate');
+[$code,$response]=$send($make($d,$body,$h));$check($code===503,'invalid cryptographic configuration');
+[$code,$response]=$send($make($e,$body,$h));$check($code===503,'reused JWT key denied');
+[$code,$response]=$send($make($a,$body,['Content-Type: application/json']));$check($code===401,'missing Device Auth');
+$bad=$h;$bad[3]='Authorization: Bearer incorrect';[$code,$response]=$send($make($a,$body,$bad));$check($code===401,'invalid Device Auth');
+[$code,$response]=$send($make($a,'{}',$h));$check($code===400,'invalid payload');
+[$code,$response]=$send($make($a,json_encode(['alert_uuid'=>$uuid,'id_estacion'=>99]),$h));$check($code===400,'client station field rejected');
+[$code,$response]=$send($make($a,$body,$h));$check($code===200 && ($response['status']??'')==='ALERT_CHALLENGE_ISSUED','HTTP issued');
+$token=(string)($response['freshness_token']??'');$issued=strtotime(($response['issued_at_utc']??'').' UTC');$expires=strtotime(($response['expires_at_utc']??'').' UTC');
+$check($expires-$issued===30 && TemporaryAccessAlertChallengeV11::verify($token,1,1,$uuid,$issued),'signature and 30-second lifetime');
+$check(!TemporaryAccessAlertChallengeV11::verify($token,1,2,$uuid,$issued),'station-bound token');
+$check(!TemporaryAccessAlertChallengeV11::verify($token,1,1,$uuid,$expires),'expired token denied');
+[$retryCode,$retry]=$send($make($a,$body,$h));$check($retryCode===200 && ($retry['issued_at_utc']??null)===($response['issued_at_utc']??null) && ($retry['expires_at_utc']??null)===($response['expires_at_utc']??null),'challenge retry does not extend lifetime');
+$multi=curl_multi_init();$cs=[];foreach([$a,$b,$a] as $i=>$url){$id=sprintf('00000000-0000-4000-8000-%012d',$i+2);$c=$make($url,json_encode(['alert_uuid'=>$id]),$h);$cs[]=$c;curl_multi_add_handle($multi,$c);}do{$st=curl_multi_exec($multi,$running);if($running)curl_multi_select($multi,1);}while($running && $st===CURLM_OK);$codes=[];foreach($cs as $c){$codes[]=curl_getinfo($c,CURLINFO_RESPONSE_CODE);curl_multi_remove_handle($multi,$c);curl_close($c);}curl_multi_close($multi);sort($codes);$check($codes===[200,200,429],'concurrent requests enforce shared capacity');
+[$code,$response]=$send($make($b,json_encode(['alert_uuid'=>'00000000-0000-4000-8000-000000000010']),$h));$check($code===429 && ($response['status']??'')==='ALERT_RATE_LIMITED','persistent rate limit');
+echo "HTTP_ASSERTIONS_PASS=$pass FAIL=$fail\n";exit($fail?1:0);
