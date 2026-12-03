@@ -88,9 +88,14 @@ final class AttendancePolicyV2Controller
             ? trim($body['effective_from_local_date']) : '';
         $tolerance = self::nonNegativeInt($body['retardo_tolerance_minutes'] ?? null);
         $deadlineDays = self::nonNegativeInt($body['incidence_deadline_days'] ?? null);
+        $possibleAbsenceProvided = array_key_exists('possible_absence_threshold_minutes', $body);
+        $possibleAbsence = $possibleAbsenceProvided
+            ? self::nonNegativeInt($body['possible_absence_threshold_minutes']) : null;
         if ($workplaceId === null || !self::isCivilDate($effectiveDate)
             || $tolerance === null || $tolerance > 120
-            || $deadlineDays === null || $deadlineDays > 30) {
+            || $deadlineDays === null || $deadlineDays > 30
+            || ($possibleAbsenceProvided
+                && ($possibleAbsence === null || !self::possibleAbsenceExceedsTolerance($possibleAbsence, $tolerance)))) {
             $this->sendError('INVALID_PAYLOAD', 'Localidad, vigencia y valores enteros dentro de los rangos autorizados son requeridos.', 400);
             return;
         }
@@ -125,10 +130,13 @@ final class AttendancePolicyV2Controller
 
                 $existing = $this->findByIdempotency($connection, $workplaceId, $idempotencyKey);
                 if ($existing !== null) {
+                    $thresholdMatches = !$possibleAbsenceProvided
+                        || (($existing['possible_absence_threshold_minutes'] === null ? null : (int) $existing['possible_absence_threshold_minutes']) === $possibleAbsence);
                     $samePayload = (int) $existing['actor_portal_user_id'] === (int) $auth['user_id']
                         && (string) $existing['effective_from_local_date'] === $effectiveDate
                         && (int) $existing['retardo_tolerance_minutes'] === $tolerance
-                        && (int) $existing['incidence_deadline_days'] === $deadlineDays;
+                        && (int) $existing['incidence_deadline_days'] === $deadlineDays
+                        && $thresholdMatches;
                     if (!$samePayload) throw new DomainException('IDEMPOTENCY_CONFLICT');
                     $connection->commit();
                     $this->sendJson(200, ['status' => 'success', 'data' => $this->normalizePolicy($existing) + ['idempotent_replay' => true]]);
@@ -144,7 +152,7 @@ final class AttendancePolicyV2Controller
                 if ($effectiveDate <= $todayLocal) throw new DomainException('POLICY_MUST_BE_PROSPECTIVE');
 
                 $latestStmt = $connection->prepare(
-                    'SELECT policy_version, effective_from_local_date FROM op_rh_v2_attendance_policy_versions '
+                    'SELECT policy_version, effective_from_local_date, possible_absence_threshold_minutes FROM op_rh_v2_attendance_policy_versions '
                     . 'WHERE workplace_id = ? ORDER BY policy_version DESC LIMIT 1 FOR UPDATE'
                 );
                 if (!$latestStmt) throw new RuntimeException('POLICY_READ_UNAVAILABLE');
@@ -156,16 +164,23 @@ final class AttendancePolicyV2Controller
                 }
                 $policyVersion = $latest === null ? 1 : ((int) $latest['policy_version'] + 1);
                 if ($policyVersion < 1) throw new RuntimeException('POLICY_VERSION_OVERFLOW');
+                $thresholdToPersist = $possibleAbsenceProvided
+                    ? $possibleAbsence
+                    : ($latest === null || $latest['possible_absence_threshold_minutes'] === null
+                        ? null : (int) $latest['possible_absence_threshold_minutes']);
+                if ($thresholdToPersist !== null && !self::possibleAbsenceExceedsTolerance($thresholdToPersist, $tolerance)) {
+                    throw new DomainException('POLICY_THRESHOLD_INCOMPATIBLE');
+                }
 
                 $insert = $connection->prepare(
                     'INSERT INTO op_rh_v2_attendance_policy_versions '
                     . '(workplace_id, policy_version, effective_from_local_date, timezone_id, '
-                    . 'retardo_tolerance_minutes, incidence_deadline_days, actor_portal_user_id, source, idempotency_key) '
-                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
+                    . 'retardo_tolerance_minutes, incidence_deadline_days, possible_absence_threshold_minutes, actor_portal_user_id, source, idempotency_key) '
+                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
                 );
                 if (!$insert) throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
                 $actorId = (int) $auth['user_id'];
-                $insert->bind_param('iissiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $actorId, $idempotencyKey);
+                $insert->bind_param('iissiiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $thresholdToPersist, $actorId, $idempotencyKey);
                 if (!$insert->execute()) {
                     if ((int) $insert->errno === 1062) throw new DomainException('POLICY_VERSION_DATE_CONFLICT');
                     throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
@@ -181,6 +196,7 @@ final class AttendancePolicyV2Controller
                     || (string) $created['timezone_id'] !== $timezone
                     || (int) $created['retardo_tolerance_minutes'] !== $tolerance
                     || (int) $created['incidence_deadline_days'] !== $deadlineDays
+                    || (($created['possible_absence_threshold_minutes'] === null ? null : (int) $created['possible_absence_threshold_minutes']) !== $thresholdToPersist)
                     || (int) $created['actor_portal_user_id'] !== $actorId
                     || (string) $created['idempotency_key'] !== $idempotencyKey) {
                     throw new RuntimeException('POLICY_READBACK_MISMATCH');
@@ -190,7 +206,7 @@ final class AttendancePolicyV2Controller
             } catch (DomainException $exception) {
                 $connection->rollback();
                 $status = $exception->getMessage() === 'IDEMPOTENCY_CONFLICT' ? 409
-                    : (in_array($exception->getMessage(), ['POLICY_MUST_BE_PROSPECTIVE', 'POLICY_VERSION_DATE_CONFLICT'], true) ? 422
+                    : (in_array($exception->getMessage(), ['POLICY_MUST_BE_PROSPECTIVE', 'POLICY_VERSION_DATE_CONFLICT', 'POLICY_THRESHOLD_INCOMPATIBLE'], true) ? 422
                         : ($exception->getMessage() === 'WORKPLACE_NOT_FOUND' ? 404 : 503));
                 $this->sendError($exception->getMessage(), $this->domainMessage($exception->getMessage()), $status);
             } catch (Throwable) {
@@ -261,6 +277,7 @@ final class AttendancePolicyV2Controller
             'timezone_id' => (string) $row['timezone_id'],
             'retardo_tolerance_minutes' => (int) $row['retardo_tolerance_minutes'],
             'incidence_deadline_days' => (int) $row['incidence_deadline_days'],
+            'possible_absence_threshold_minutes' => $row['possible_absence_threshold_minutes'] === null ? null : (int) $row['possible_absence_threshold_minutes'],
             'actor_portal_user_id' => (int) $row['actor_portal_user_id'],
             'source' => (string) $row['source'],
             'created_at_utc' => (string) $row['created_at_utc'],
@@ -278,6 +295,11 @@ final class AttendancePolicyV2Controller
         if (!is_int($value) && !(is_string($value) && ctype_digit($value))) return null;
         if ((string) $value !== (string) (int) $value || (int) $value < 0 || (float) $value > 4294967295) return null;
         return (int) $value;
+    }
+
+    private static function possibleAbsenceExceedsTolerance(int $thresholdMinutes, int $toleranceMinutes): bool
+    {
+        return $thresholdMinutes > $toleranceMinutes;
     }
 
     private static function isCivilDate(string $value): bool
@@ -302,6 +324,7 @@ final class AttendancePolicyV2Controller
             'IDEMPOTENCY_CONFLICT' => 'La clave de idempotencia ya fue usada con datos diferentes.',
             'POLICY_MUST_BE_PROSPECTIVE' => 'La vigencia debe iniciar después de la fecha local actual.',
             'POLICY_VERSION_DATE_CONFLICT' => 'La vigencia debe ser posterior a la última versión programada.',
+            'POLICY_THRESHOLD_INCOMPATIBLE' => 'El umbral heredado debe superar la tolerancia de la nueva versión; envíe un umbral compatible explícitamente.',
             'WORKPLACE_NOT_FOUND' => 'La localidad canónica no existe.',
             'WORKPLACE_TIMEZONE_UNRESOLVED' => 'No se pudo confirmar la zona horaria local.',
             default => 'No se pudo guardar la política.',

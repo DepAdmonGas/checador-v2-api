@@ -51,6 +51,10 @@ $integerValidator->setAccessible(true);
 $assert($integerValidator->invoke(null, 0) === 0 && $integerValidator->invoke(null, '120') === 120, 'API policy integer validator accepts inclusive zero and upper tolerance bound');
 $assert($integerValidator->invoke(null, '30') === 30, 'API policy integer validator accepts upper deadline bound');
 $assert($integerValidator->invoke(null, -1) === null && $integerValidator->invoke(null, '30.0') === null && $integerValidator->invoke(null, 1.5) === null, 'API policy integer validator rejects negative and non-integer values');
+$absenceThresholdValidator = new ReflectionMethod(AttendancePolicyV2Controller::class, 'possibleAbsenceExceedsTolerance');
+$absenceThresholdValidator->setAccessible(true);
+$assert($absenceThresholdValidator->invoke(null, 60, 20), 'possible-absence threshold can be configured above the station lateness tolerance');
+$assert(!$absenceThresholdValidator->invoke(null, 20, 20) && !$absenceThresholdValidator->invoke(null, 19, 20), 'possible-absence threshold must be strictly above tolerance');
 
 $grant = static fn(int $active, int $allowed): array => ['active' => $active, 'granted' => $allowed];
 $assert(AttendancePolicyAuthorizationService::effectiveGrantDecision(null, $grant(1, 1)), 'active position grant authorizes when no user override exists');

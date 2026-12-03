@@ -21,6 +21,27 @@ final class AutomaticLatenessClassifier
         return $delta>$tolerance?'POSIBLE_RETARDO':'SIN_POSIBLE_RETARDO';
     }
 
+    /** Temporary entry status only; Level 2 confidence remains an independent result. */
+    public static function temporalEntryStatus(bool $scheduled, bool $j1Unambiguous, bool $entryRecognized,
+        ?string $scheduledStartUtc, ?string $asOfUtc, ?int $toleranceMinutes, ?int $possibleAbsenceMinutes): string
+    {
+        if (!$scheduled) return 'NO_APLICA';
+        if (!$j1Unambiguous || $scheduledStartUtc === null || $asOfUtc === null || $toleranceMinutes === null
+            || $toleranceMinutes < 0 || $toleranceMinutes > 120
+            || ($possibleAbsenceMinutes !== null && $possibleAbsenceMinutes <= $toleranceMinutes)) return 'INDETERMINADO';
+        if ($entryRecognized) return 'ENTRADA_RECONOCIDA';
+        $utc = new \DateTimeZone('UTC');
+        $start = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $scheduledStartUtc, $utc);
+        $asOf = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $asOfUtc, $utc);
+        if (!$start || !$asOf || $start->format('Y-m-d H:i:s') !== $scheduledStartUtc
+            || $asOf->format('Y-m-d H:i:s') !== $asOfUtc) return 'INDETERMINADO';
+        $elapsed = $asOf->getTimestamp() - $start->getTimestamp();
+        if ($elapsed <= $toleranceMinutes * 60) return 'ENTRADA_PENDIENTE';
+        if ($possibleAbsenceMinutes === null) return 'INDETERMINADO';
+        if ($elapsed < $possibleAbsenceMinutes * 60) return 'ENTRADA_VENCIDA';
+        return 'POSIBLE_FALTA';
+    }
+
     private function provisionalIndicatorForEvaluation(int $evaluationId): ?string
     {
         $stmt=$this->db->prepare('SELECT e.estado_retardo_automatico,e.id_politica_m11,e.id_marcacion_entrada,e.tolerancia_retardo_segundos,s.delta_llegada_segundos FROM op_rh_v2_evaluaciones_administrativas e LEFT JOIN op_rh_v2_calculos_segmentos s ON s.id=e.id_calculo_segmento_entrada WHERE e.id=?');
@@ -57,17 +78,23 @@ final class AutomaticLatenessClassifier
         }
         $result = ['estado_retardo_automatico'=>'INDETERMINADO','id_politica_m11'=>null,
             'tolerancia_retardo_segundos'=>null,'id_calculo_segmento_entrada'=>null,
-            'id_marcacion_entrada'=>null];
-        if ($row['tipo_jornada'] !== 'SCHEDULED' || $row['scheduled_start_utc'] === null) return $result;
+            'id_marcacion_entrada'=>null,'estado_entrada_temporal'=>'INDETERMINADO',
+            'umbral_posible_falta_segundos'=>null];
+        if ($row['tipo_jornada'] !== 'SCHEDULED' || $row['scheduled_start_utc'] === null) {
+            $result['estado_entrada_temporal']='NO_APLICA';
+            return $result;
+        }
 
         $station = (int)$row['id_estacion']; $date = (string)$row['fecha_jornada_local'];
-        $stmt = $this->db->prepare('SELECT id,retardo_tolerance_minutes FROM op_rh_v2_attendance_policy_versions
+        $stmt = $this->db->prepare('SELECT id,retardo_tolerance_minutes,possible_absence_threshold_minutes FROM op_rh_v2_attendance_policy_versions
             WHERE workplace_id=? AND effective_from_local_date<=? ORDER BY effective_from_local_date DESC,policy_version DESC LIMIT 1');
         $stmt->bind_param('is', $station, $date); $stmt->execute();
         $policy = $stmt->get_result()->fetch_assoc(); $stmt->close();
         if (!$policy || (int)$policy['retardo_tolerance_minutes'] < 0 || (int)$policy['retardo_tolerance_minutes'] > 120) return $result;
         $result['id_politica_m11'] = (int)$policy['id'];
         $result['tolerancia_retardo_segundos'] = (int)$policy['retardo_tolerance_minutes'] * 60;
+        $possibleAbsence = $policy['possible_absence_threshold_minutes'] === null ? null : (int)$policy['possible_absence_threshold_minutes'];
+        if ($possibleAbsence !== null) $result['umbral_posible_falta_segundos'] = $possibleAbsence * 60;
 
         $stmt = $this->db->prepare("SELECT cs.id,cs.delta_llegada_segundos,ps.id_marcacion_entrada,ps.estado_segmento,
                 m.id_personal_resuelto,m.ocurrido_at_utc
@@ -79,6 +106,18 @@ final class AutomaticLatenessClassifier
         $pairId = (int)$row['id_pareo_jornada'];
         $stmt->bind_param('ii', $calculationId, $pairId); $stmt->execute();
         $segment = $stmt->get_result()->fetch_assoc(); $stmt->close();
+        $recognized = $segment && $segment['id_marcacion_entrada'] !== null
+            && $segment['ocurrido_at_utc'] !== null
+            && (int)$segment['id_personal_resuelto'] === (int)$row['id_personal']
+            && in_array($segment['estado_segmento'], ['EXACT_PAIR','PARTIAL_MISSING_OUT'], true);
+        $j1Unambiguous = in_array($row['estado_pareo'],
+            ['EXACT_PAIR','PARTIAL_MISSING_IN','PARTIAL_MISSING_OUT','PENDING_SYNC_COMPLETION','UNMATCHED_NO_PUNCHES'], true);
+        $result['estado_entrada_temporal'] = self::temporalEntryStatus(
+            true, $j1Unambiguous, (bool)$recognized,
+            (string)$row['scheduled_start_utc'],
+            (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s'),
+            (int)$policy['retardo_tolerance_minutes'], $possibleAbsence
+        );
         if (!$segment || $segment['delta_llegada_segundos'] === null
             || $segment['id_marcacion_entrada'] === null || $segment['ocurrido_at_utc'] === null
             || (int)$segment['id_personal_resuelto'] !== (int)$row['id_personal']
@@ -125,7 +164,7 @@ final class AutomaticLatenessClassifier
                 $this->db->commit();
                 return ['status'=>'HUMAN_REVIEW_PRESERVED','id_evaluacion'=>(int)$latest['id']];
             }
-            $stmt=$this->db->prepare('SELECT id,revision_numero,estado_evaluacion,estado_revision_humana,version_algoritmo_admin,version_politica,estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=? AND id_calculo_jornada=? ORDER BY revision_numero DESC LIMIT 1 FOR UPDATE');
+            $stmt=$this->db->prepare('SELECT id,revision_numero,estado_evaluacion,estado_revision_humana,version_algoritmo_admin,version_politica,estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada,estado_entrada_temporal,umbral_posible_falta_segundos FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=? AND id_calculo_jornada=? ORDER BY revision_numero DESC LIMIT 1 FOR UPDATE');
             $stmt->bind_param('ii',$shiftId,$calculationId); $stmt->execute();
             $prior=$stmt->get_result()->fetch_assoc(); $stmt->close();
             if ($prior && (int)$prior['id'] !== (int)($latest['id']??0)) $prior=null;
@@ -181,9 +220,10 @@ final class AutomaticLatenessClassifier
             if ($existing) { $indicator=$this->provisionalIndicatorForEvaluation((int)$existing['id']);$this->db->commit(); return ['id_evaluacion'=>(int)$existing['id'],'revision_numero'=>(int)$existing['revision_numero'],'is_existing'=>true,'indicacion_retardo_provisional'=>$indicator]+$lateness; }
             $stmt=$this->db->prepare('SELECT COALESCE(MAX(revision_numero),0)+1 n FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=?');
             $stmt->bind_param('i',$shiftId); $stmt->execute(); $revision=(int)$stmt->get_result()->fetch_assoc()['n']; $stmt->close();
-            $stmt=$this->db->prepare('INSERT INTO op_rh_v2_evaluaciones_administrativas (id_jornada_programada,id_calculo_jornada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo_admin,version_politica,estado_evaluacion,estado_revision_humana,fingerprint_ejecucion,estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
+            $stmt=$this->db->prepare('INSERT INTO op_rh_v2_evaluaciones_administrativas (id_jornada_programada,id_calculo_jornada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo_admin,version_politica,estado_evaluacion,estado_revision_humana,fingerprint_ejecucion,estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada,estado_entrada_temporal,umbral_posible_falta_segundos,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
             $status=$lateness['estado_retardo_automatico']; $m11=$lateness['id_politica_m11']; $tolerance=$lateness['tolerancia_retardo_segundos']; $segment=$lateness['id_calculo_segmento_entrada']; $punch=$lateness['id_marcacion_entrada'];
-            $stmt->bind_param('iiiisissssssiiii',$shiftId,$calculationId,$worker,$workplace,$date,$revision,$algorithm,$policy,$state,$humanState,$fingerprint,$status,$m11,$tolerance,$segment,$punch);
+            $temporal=$lateness['estado_entrada_temporal']; $absenceThreshold=$lateness['umbral_posible_falta_segundos'];
+            $stmt->bind_param('iiiisissssssiiiisi',$shiftId,$calculationId,$worker,$workplace,$date,$revision,$algorithm,$policy,$state,$humanState,$fingerprint,$status,$m11,$tolerance,$segment,$punch,$temporal,$absenceThreshold);
             $stmt->execute(); $evaluationId=(int)$stmt->insert_id; $stmt->close();
             foreach (['op_rh_v2_evaluaciones_incidencias'=>['id_incidencia_aplicacion',$incidences],'op_rh_v2_evaluaciones_ajustes'=>['id_ajuste_administrativo',$adjustments]] as $table=>[$column,$ids]) {
                 if (!$ids) continue;
@@ -191,7 +231,7 @@ final class AutomaticLatenessClassifier
                 foreach ($ids as $id) { $stmt->bind_param('ii',$evaluationId,$id); $stmt->execute(); }
                 $stmt->close();
             }
-            $stmt=$this->db->prepare('SELECT estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada FROM op_rh_v2_evaluaciones_administrativas WHERE id=?');
+            $stmt=$this->db->prepare('SELECT estado_retardo_automatico,id_politica_m11,tolerancia_retardo_segundos,id_calculo_segmento_entrada,id_marcacion_entrada,estado_entrada_temporal,umbral_posible_falta_segundos FROM op_rh_v2_evaluaciones_administrativas WHERE id=?');
             $stmt->bind_param('i',$evaluationId); $stmt->execute(); $stored=$stmt->get_result()->fetch_assoc(); $stmt->close();
             foreach ($lateness as $key=>$value) if (($stored[$key]===null?null:(is_int($value)?(int)$stored[$key]:$stored[$key])) !== $value) throw new RuntimeException('LATENESS_READBACK_MISMATCH');
             $indicator=$this->provisionalIndicatorForEvaluation($evaluationId);

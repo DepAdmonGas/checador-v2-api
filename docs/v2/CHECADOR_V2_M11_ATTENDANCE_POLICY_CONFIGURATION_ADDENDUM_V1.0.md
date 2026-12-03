@@ -73,3 +73,7 @@ This addendum stores and serves policy values; it does not authorize their opera
 ## 6. Validation boundary
 
 Tests may use isolated or verified local-development data only. A real browser write requires a legitimate position-13 session, the dedicated API ACL grant, the M11-specific gate, and readback of the exact version. No mock is evidence of database persistence. The human remains responsible for visual approval.
+
+## 7. Optional possible-absence threshold compatibility
+
+The versioned policy may also carry `possible_absence_threshold_minutes`, as authorized by the M11 automatic-attendance-status addendum. For compatibility with clients that omit this field, the canonical API writer carries forward the value from the immediately preceding policy version for the same locality. If there is no prior version, or its value is `NULL`, the new version remains `NULL`; no global or station-independent value is inferred. An explicitly supplied value is validated and stored as sent. If a carried-forward value would be less than or equal to the new version's lateness tolerance, the request is rejected and no version is written; the client must submit an explicitly compatible threshold. An idempotent replay returns the already-created version without recalculating or changing its threshold. Historical versions are not changed.

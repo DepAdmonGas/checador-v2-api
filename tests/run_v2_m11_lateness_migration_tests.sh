@@ -27,11 +27,14 @@ INSERT INTO op_rh_v2_evaluaciones_administrativas (id,id_jornada_programada,id_c
 SQL
 before=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e 'SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE id=1')
 mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" m11_synthetic < migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql
+mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" m11_synthetic < migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql
 after=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e 'SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE id=1')
-[[ "$after" == "$(printf '%s\tNULL\tNULL\tNULL\tNULL\tNULL' "$before")" ]]
+[[ "$after" == "$(printf '%s\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL' "$before")" ]]
 echo HISTORICAL_ROW_AND_NULL_COLUMNS=PASS
-columns=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='op_rh_v2_evaluaciones_administrativas' AND COLUMN_NAME IN ('estado_retardo_automatico','id_politica_m11','tolerancia_retardo_segundos','id_calculo_segmento_entrada','id_marcacion_entrada') AND IS_NULLABLE='YES'")
+columns=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='op_rh_v2_evaluaciones_administrativas' AND COLUMN_NAME IN ('estado_retardo_automatico','id_politica_m11','tolerancia_retardo_segundos','id_calculo_segmento_entrada','id_marcacion_entrada','estado_entrada_temporal','umbral_posible_falta_segundos') AND IS_NULLABLE='YES'")
 fks=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME IN ('fk_eval_retardo_politica','fk_eval_retardo_segmento','fk_eval_retardo_marcacion')")
-[[ "$columns" == 5 && "$fks" == 3 ]]
+policy_column=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='op_rh_v2_attendance_policy_versions' AND COLUMN_NAME='possible_absence_threshold_minutes' AND IS_NULLABLE='YES'")
+check_constraint=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e "SELECT COUNT(*) FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_NAME='chk_m11_possible_absence_after_tolerance'")
+[[ "$columns" == 7 && "$fks" == 3 && "$policy_column" == 1 && "$check_constraint" == 1 ]]
 echo "MIGRATION_COLUMNS=$columns FOREIGN_KEYS=$fks VERSION=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -e 'SELECT VERSION()')"
 M11_TEST_SOCKET="$TROOT/mysql.sock" php tests/v2_m11_lateness_classifier_mariadb_tests.php

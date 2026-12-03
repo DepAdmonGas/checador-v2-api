@@ -2,12 +2,13 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 
-for command_name in php mariadb-install-db mariadbd mariadb mariadb-admin; do
+for command_name in php gcc mariadb-install-db mariadbd mariadb mariadb-admin; do
   command -v "$command_name" >/dev/null 2>&1 || { echo "BLOCKED: missing required command $command_name"; exit 2; }
 done
 TROOT="$(mktemp -d /tmp/checador-batch-validation-XXXXXXXX)"
 chmod 700 "$TROOT"
 mkdir -m 700 "$TROOT/data" "$TROOT/tmp"
+gcc -shared -fPIC -O2 -o "$TROOT/checador_m11_test_clock.so" tests/fixtures/checador_m11_test_clock.c -ldl
 SERVER_PID=''
 cleanup() {
   local result=$?
@@ -62,10 +63,11 @@ for migration in \
   mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < "$migration" >/dev/null
 done
 
-for migration in migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql; do
+for migration in migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql; do
   mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < "$migration" >/dev/null
 done
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
+export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1 CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
 php -d mysqli.default_socket="$TROOT/mysql.sock" tests/v2_m11_lateness_batch_mariadb_tests.php
