@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 // Real CLI entry points, synthetic private config, no database connection.
 $root = dirname(__DIR__);
+require_once $root.'/scripts/journey_batch_runtime.php';
 $file = tempnam(sys_get_temp_dir(), 'journey-config-');
 if ($file === false) throw new RuntimeException('temp config unavailable');
 chmod($file, 0600);
@@ -13,6 +14,31 @@ $check = static function(bool $ok,string $message) use (&$passed,&$failed): void
     echo ($ok?'PASS ':'FAIL ') . $message . PHP_EOL;
     $ok ? $passed++ : $failed++;
 };
+$e2eEnvKeys=['CHECADOR_E2E_ISOLATED','APP_ENV','DB_HOST','DB_NAME','DB_PASS'];
+$e2eEnvBefore=[];
+foreach($e2eEnvKeys as $key)$e2eEnvBefore[$key]=getenv($key);
+$setE2eEnv=static function(array $values) use($e2eEnvKeys):void {
+    foreach($e2eEnvKeys as $key)putenv($key.'='.(string)($values[$key]??''));
+};
+$setE2eEnv(['CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'test','DB_HOST'=>'localhost','DB_NAME'=>'checador_batch_isolated_v1']);
+$check(journeyBatchE2eProfileRequested(),'exact explicitly enabled E2E batch identity is recognized');
+putenv('DB_PASS');
+journeyBatchRestoreEmptyE2ePassword();
+$check(getenv('DB_PASS')==='','empty E2E database password survives a child process environment omission');
+$setE2eEnv(['CHECADOR_E2E_ISOLATED'=>'0','APP_ENV'=>'test','DB_HOST'=>'localhost','DB_NAME'=>'checador_batch_isolated_v1']);
+$check(!journeyBatchE2eProfileRequested(),'E2E profile disabled is rejected');
+putenv('DB_PASS');
+journeyBatchRestoreEmptyE2ePassword();
+$check(getenv('DB_PASS')===false,'missing password is not normalized outside the exact E2E profile');
+$setE2eEnv(['CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'production','DB_HOST'=>'localhost','DB_NAME'=>'checador_batch_isolated_v1']);
+$check(!journeyBatchE2eProfileRequested(),'wrong APP_ENV is rejected');
+$setE2eEnv(['CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'test','DB_HOST'=>'localhost','DB_NAME'=>'bd_admongas']);
+$check(!journeyBatchE2eProfileRequested(),'operational schema cannot be presented as the E2E schema');
+$setE2eEnv(['CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'test','DB_HOST'=>'127.0.0.1','DB_NAME'=>'checador_batch_isolated_v1']);
+$check(!journeyBatchE2eProfileRequested(),'non-socket host setting is rejected for the E2E exception');
+foreach($e2eEnvBefore as $key=>$value) {
+    if($value===false)putenv($key); else putenv($key.'='.$value);
+}
 $run = static function(array $config, array $options, array $environment) use ($root,$file): array {
     file_put_contents($file,json_encode($config, JSON_THROW_ON_ERROR));
     $env = array_merge(['PATH'=>(string)getenv('PATH'),'DB_HOST'=>'localhost','DB_NAME'=>'bd_admongas'], $environment);
@@ -38,6 +64,14 @@ try {
             [$code,$out,$err]=$run($base,$opts,$invalid);
             $check($code===2 && str_contains($err,'DATABASE_SCOPE_DENIED'), "$mode rejects ".json_encode($invalid));
         }
+    }
+    foreach ([
+        ['DB_NAME'=>'checador_batch_isolated_v1'],
+        ['DB_NAME'=>'checador_batch_isolated_v1','CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'production'],
+        ['DB_NAME'=>'checador_batch_isolated_v1','CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'test','DB_HOST'=>'db.example'],
+    ] as $invalidE2e) {
+        [$code,$out,$err]=$run($base,['--batch-dry-run'],$invalidE2e);
+        $check($code===2 && str_contains($err,'DATABASE_SCOPE_DENIED'), 'batch rejects unverified E2E target '.json_encode($invalidE2e));
     }
     foreach ([['--execute','--station=1','--worker=1','--date=2026-11-27'],['--batch-execute']] as $opts) {
         [$code,$out,$err]=$run($base,$opts,[]);

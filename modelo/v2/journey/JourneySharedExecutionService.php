@@ -14,7 +14,7 @@ final class JourneySharedExecutionService
 {
     public function __construct(private mysqli $db) {}
 
-    public function evaluate(int $worker, int $station, string $date, bool $requireV11 = false, ?callable $beforeEvaluation = null, ?array $coverageAuthorizationContext = null, ?callable $beforeWrites = null): array
+    public function evaluate(int $worker, int $station, string $date, bool $requireV11 = false, ?callable $beforeEvaluation = null, ?array $coverageAuthorizationContext = null, ?callable $beforeWrites = null, ?callable $afterCalculation = null): array
     {
         $lock = new JourneyMariaDbLock($this->db);
         $coordinator = new JourneyExecutionCoordinator([$lock, 'acquire'], [$lock, 'release']);
@@ -63,9 +63,14 @@ final class JourneySharedExecutionService
                     $stage = 'pair';
                     return $pairing->pairScheduledShift((int)$shift['id'], $requireV11, $coverageAuthorizationContext);
                 },
-                function (array $p1) use (&$stage, $calculation) {
+                function (array $p1) use (&$stage, $calculation, $afterCalculation) {
                     $stage = 'calculate';
-                    return $calculation->calculatePairingRevision((int)$p1['pairing_id']);
+                    $result = $calculation->calculatePairingRevision((int)$p1['pairing_id']);
+                    if ($afterCalculation !== null) {
+                        $stage = 'automatic_lateness';
+                        $afterCalculation($result);
+                    }
+                    return $result;
                 });
         } catch (Throwable $e) {
             throw new RuntimeException('JOURNEY_EXECUTION_' . strtoupper($stage), 0, $e);

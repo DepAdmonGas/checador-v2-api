@@ -97,7 +97,10 @@ final class WorkplaceCoverageAuthorizationService
             } else {
                 $result = $db->query('SELECT DATABASE() AS db');
                 $identity = $result ? $result->fetch_assoc() : null;
-                if (($identity['db'] ?? null) !== 'bd_admongas') return self::serviceDenied($serviceId, $capability, $home, $coverage, 'SERVICE_IDENTITY_DENIED');
+                $database = $identity['db'] ?? null;
+                if ($database !== 'bd_admongas' && !self::isAuthorizedE2eDatabase($db, $database)) {
+                    return self::serviceDenied($serviceId, $capability, $home, $coverage, 'SERVICE_IDENTITY_DENIED');
+                }
             }
 
             $servicePrincipalId = self::servicePrincipalId($serviceId);
@@ -151,6 +154,35 @@ final class WorkplaceCoverageAuthorizationService
     {
         if (!in_array($serviceId, [self::JOURNEY_LOCAL_SERVICE_ID, 'journey-preprod'], true)) throw new InvalidArgumentException('UNKNOWN_SERVICE_PRINCIPAL');
         return self::JOURNEY_LOCAL_PRINCIPAL_ID;
+    }
+
+    /**
+     * A local E2E database is accepted only through the existing opt-in,
+     * process/datadir/socket/network attestation. Operational journey-local
+     * identity remains pinned to bd_admongas; this does not authorize HTTP.
+     */
+    private static function isAuthorizedE2eDatabase(mysqli $db, mixed $database): bool
+    {
+        if ($database !== 'checador_batch_isolated_v1'
+            || PHP_SAPI !== 'cli'
+            || getenv('CHECADOR_E2E_ISOLATED') !== '1'
+            || getenv('APP_ENV') !== 'test'
+            || stripos($db->host_info, 'socket') === false) {
+            return false;
+        }
+
+        try {
+            require_once __DIR__.'/../../../scripts/ChecadorE2EIsolation.php';
+            $result = $db->query(
+                'SELECT DATABASE() AS db, CURRENT_USER() AS principal, @@socket AS socket, '
+                .'@@port AS port, @@skip_networking AS skip_networking, @@datadir AS datadir, @@pid_file AS pid_file'
+            );
+            $identity = $result ? $result->fetch_assoc() : null;
+            return is_array($identity)
+                && \ChecadorE2EIsolation::verify($identity, (string)($identity['socket'] ?? ''));
+        } catch (Throwable $exception) {
+            return false;
+        }
     }
 
     /** Pure predicate used by the DB-backed authorizer and controlled tests. */

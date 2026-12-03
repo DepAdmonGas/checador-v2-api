@@ -1,6 +1,37 @@
 <?php
 declare(strict_types=1);
 
+/** True only for the existing, explicitly enabled disposable batch E2E profile. */
+function journeyBatchE2eProfileRequested(): bool {
+    return PHP_SAPI === 'cli'
+        && getenv('CHECADOR_E2E_ISOLATED') === '1'
+        && getenv('APP_ENV') === 'test'
+        && getenv('DB_HOST') === 'localhost'
+        && getenv('DB_NAME') === 'checador_batch_isolated_v1';
+}
+
+/** proc_open may omit an explicitly empty environment value from the child. */
+function journeyBatchRestoreEmptyE2ePassword(): void {
+    if (journeyBatchE2eProfileRequested() && getenv('DB_PASS') === false) {
+        putenv('DB_PASS=');
+    }
+}
+
+/** Attest the actual connection with the same filesystem/process verifier used by other E2E paths. */
+function journeyBatchE2eDatabaseAttested(mysqli $db): bool {
+    if (!journeyBatchE2eProfileRequested() || stripos($db->host_info, 'socket') === false) return false;
+    try {
+        require_once __DIR__.'/ChecadorE2EIsolation.php';
+        $result=$db->query('SELECT DATABASE() AS db, CURRENT_USER() AS principal, @@socket AS socket, '
+            .'@@port AS port, @@skip_networking AS skip_networking, @@datadir AS datadir, @@pid_file AS pid_file');
+        $identity=$result?$result->fetch_assoc():null;
+        return is_array($identity)
+            && ChecadorE2EIsolation::verify($identity,(string)($identity['socket']??''));
+    } catch (Throwable $exception) {
+        return false;
+    }
+}
+
 /** Preserve materialized schedule authority when an assignment is no longer present. */
 function journeyBatchTarget(mysqli $db,int $worker,int $station,string $date): string {
     $rows=journeyBatchRows($db,'SELECT tipo_jornada FROM op_rh_v2_jornadas_programadas WHERE id_personal=? AND id_estacion=? AND fecha_jornada_local=?','iis',[$worker,$station,$date]);
@@ -271,7 +302,7 @@ function journeyBatchBounds(mysqli $db,array $stations,?string $from): array {
 
 
 /** One candidate uses the same production path in the CLI and integration tests. */
-function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?array $coverageAuthorizationContext): array {
+function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?array $coverageAuthorizationContext, ?string $latenessFrom = null): array {
     ['worker'=>$w,'station'=>$s,'date'=>$d]=$scope;
     if (!$execute) {
         $preview=journeyProcessorDryRun($db,$w,$s,$d,$coverageAuthorizationContext);
@@ -293,20 +324,29 @@ function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?arra
     require_once __DIR__.'/../modelo/v2/journey/JourneySharedExecutionService.php';
     // Level 2 evaluation and J1/J2 execute under the same existing
     // worker lock. The shared service revalidates its plan before writes.
-    $level2=null;
+    $level2=null; $lateness=null;
+    $afterCalculation = null;
+    if ($latenessFrom !== null && $d >= $latenessFrom) {
+        require_once __DIR__.'/../modelo/v2/journey/AutomaticLatenessClassifier.php';
+        $afterCalculation=static function(array $calculation) use ($db,$w,$s,$d,&$lateness): void {
+            $lateness=(new \modelo\v2\journey\AutomaticLatenessClassifier($db))->persistUnderWorkerLock((int)$calculation['id'],$w,$s,$d);
+        };
+    }
     $result=(new JourneySharedExecutionService($db))->evaluate($w,$s,$d,true,
         static function(int $worker,int $workplace,string $date)use($db,&$level2):void {
             $level2=JourneyBatchProcessor::validateLevel2BeforeExecution(journeyBatchEvaluateLevel2($db,$worker,$workplace,$date));
         },$coverageAuthorizationContext,
         static function(int $worker,int $workplace,string $date)use($db,$coverageAuthorizationContext):void {
             JourneyBatchProcessor::requireExecutablePreview(journeyProcessorDryRun($db,$worker,$workplace,$date,$coverageAuthorizationContext));
-        });
-    return ['status'=>'EXECUTED','reason'=>'SHARED_JOURNEY_EXECUTION','j1_algorithm'=>$result['pairing']['algorithm_version']??$result['pairing']['algorithm']??null,'level2'=>($level2['skipped']??false)?null:JourneyBatchProcessor::level2Status($level2),'level2_reason'=>$level2['reason']??null,'level2_evaluation_ref'=>$level2['evaluation_ref']??null,'level2_reused'=>$level2['reused']??false,'provisional'=>($level2['provisional']??false)||(($result['pairing']['pairing_status']??null)==='PENDING_SYNC_COMPLETION'),'pairing_id'=>$result['pairing']['pairing_id'],'shift_id'=>$result['shift']['id']];
+        },$afterCalculation);
+    return ['status'=>'EXECUTED','reason'=>'SHARED_JOURNEY_EXECUTION','j1_algorithm'=>$result['pairing']['algorithm_version']??$result['pairing']['algorithm']??null,'level2'=>($level2['skipped']??false)?null:JourneyBatchProcessor::level2Status($level2),'level2_reason'=>$level2['reason']??null,'level2_evaluation_ref'=>$level2['evaluation_ref']??null,'level2_reused'=>$level2['reused']??false,'provisional'=>($level2['provisional']??false)||(($result['pairing']['pairing_status']??null)==='PENDING_SYNC_COMPLETION'),'pairing_id'=>$result['pairing']['pairing_id'],'shift_id'=>$result['shift']['id'],'automatic_lateness'=>$lateness];
 }
 
 
 /** Execute a batch page after the caller has authenticated the runtime and database. */
 function journeyBatchRunCycle(mysqli $db, array $config, array $stations, ?string $from, bool $execute, bool $isPreprod, ?JourneyBatchCheckpoint $checkpoint): int {
+    $latenessFrom=$config['automatic_lateness_from_local_date']??null;
+    if ($latenessFrom!==null && !JourneyBatchProcessor::dateValid($latenessFrom)) throw new RuntimeException('INVALID_LATENESS_START_DATE');
     try {
         $state=$checkpoint?->load();
         if (!$db->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ') || !$db->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')) throw new RuntimeException('BATCH_SNAPSHOT_UNAVAILABLE');
@@ -320,7 +360,7 @@ function journeyBatchRunCycle(mysqli $db, array $config, array $stations, ?strin
             $page=JourneyBatchProcessor::page($cursor,fn($s,$d,$w,$n)=>journeyBatchWorkers($db,$s,$d,$w,$n));
         } finally { $db->rollback(); }
         $coverageAuthorizationContext=['principal_type'=>'SERVICE','service_id'=>(string)$config['service_id'],'system_uid'=>posix_geteuid(),'stations'=>$stations,'preprod_verified'=>$isPreprod];
-        $results=JourneyBatchProcessor::process($page['items'],fn($scope)=>journeyBatchProcessScope($db,$scope,$execute,$coverageAuthorizationContext));
+        $results=JourneyBatchProcessor::process($page['items'],fn($scope)=>journeyBatchProcessScope($db,$scope,$execute,$coverageAuthorizationContext,$latenessFrom));
         $blocked=count(array_filter($results,static fn($r)=>in_array($r['status'],['BLOCKED','RETRY_NEXT_CYCLE'],true)));
         $retry=count(array_filter($results,static fn($r)=>$r['status']==='RETRY_NEXT_CYCLE'));
         $state['cursor']=$page['next']; $state['blocked']=(int)$state['blocked']+$blocked;
@@ -349,9 +389,13 @@ function journeyBatchMain(array $opts,int $argc): int {
     if ($from!==null&&!JourneyBatchProcessor::dateValid($from)) throw new RuntimeException('INVALID_BATCH_START_DATE');
     // No deployment or write authorization implied by presence of the command.
     if ($execute && (($config['execution_enabled']??false)!==true || ($config['batch_execution_enabled']??false)!==true || $from===null || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED')!=='1' || getenv('CHECADOR_J1_V11_PERSISTENCE_ENABLED')!=='1' || getenv('CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED')!=='1')) throw new RuntimeException('BATCH_EXECUTION_DISABLED');
-    // Retain the existing local database boundary until deployment is authorized.
+    // Retain the existing local database boundary. The sole additional target
+    // is the already-authorized, explicitly attested disposable E2E profile.
     $isPreprod=($config['environment']??'development')==='preprod';
-    if (!$isPreprod && (!in_array(getenv('DB_HOST'),['localhost','127.0.0.1','::1'],true)||getenv('DB_NAME')!=='bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+    $e2eRequested=journeyBatchE2eProfileRequested();
+    if (!$isPreprod && (!in_array(getenv('DB_HOST'),['localhost','127.0.0.1','::1'],true)
+        || (getenv('DB_NAME')!=='bd_admongas'&&!$e2eRequested))) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+    journeyBatchRestoreEmptyE2ePassword();
     require_once __DIR__.'/../modelo/BD.php';
     require_once __DIR__.'/../modelo/v2/shift/ScheduleResolutionService.php';
     require_once __DIR__.'/../modelo/v2/shift/WorkplaceTimezoneAuthorityService.php';
@@ -361,7 +405,7 @@ function journeyBatchMain(array $opts,int $argc): int {
     } else {
         $db=(new BD())->conectarBD();
         $identity=$db->query('SELECT DATABASE() AS db')->fetch_assoc();
-        if (($identity['db']??null)!=='bd_admongas') throw new RuntimeException('DATABASE_SCOPE_DENIED');
+        if (($identity['db']??null)!=='bd_admongas'&&!journeyBatchE2eDatabaseAttested($db)) throw new RuntimeException('DATABASE_SCOPE_DENIED');
         $key=hash('sha256',json_encode(['version'=>1,'config'=>$real,'service'=>$config['service_id'],'stations'=>$stations,'from'=>$from,'database'=>$identity['db'],'mode'=>$execute?'execute':'dry-run'],JSON_THROW_ON_ERROR));
     }
     JourneyEnvironmentProfile::requireUtcSession($db);
