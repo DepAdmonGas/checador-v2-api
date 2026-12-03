@@ -420,9 +420,45 @@ class AdministrativeEvaluationService {
             $strInc = !empty($incAppIds) ? implode(',', $incAppIds) : 'NONE';
             $strAdj = !empty($adjIds) ? implode(',', $adjIds) : 'NONE';
 
+            // Batch reconciliation may append derived evaluations, but it must
+            // never replace a human decision (including an already authorized
+            // FALTA). Portal3 remains the only writer of M06 master/revisions.
+            $latestEval = null;
+            if (!empty($options['batch_reconciliation'])) {
+                $stmtLatest = $this->db->prepare('SELECT id,id_calculo_jornada,estado_evaluacion,estado_revision_humana FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=? ORDER BY revision_numero DESC,id DESC LIMIT 1 FOR UPDATE');
+                $stmtLatest->bind_param('i', $jornadaId);
+                $stmtLatest->execute();
+                $latestEval = $stmtLatest->get_result()->fetch_assoc();
+                $stmtLatest->close();
+                if ($latestEval && ($latestEval['estado_evaluacion'] === 'FALTA'
+                    || in_array($latestEval['estado_revision_humana'], ['REVIEWED_APPROVED','REVIEWED_REJECTED'], true))) {
+                    $this->db->commit();
+                    return ['id_evaluacion'=>(int)$latestEval['id'],'id_jornada_programada'=>$jornadaId,
+                        'id_calculo_jornada'=>$calculationHeaderId,'estado_evaluacion'=>$latestEval['estado_evaluacion'],
+                        'estado_revision_humana'=>$latestEval['estado_revision_humana'],'is_existing'=>true,
+                        'human_decision_preserved'=>true,'incidencias_aplicaciones_ids'=>$incAppIds,'ajustes_ids'=>$adjIds];
+                }
+                if ($latestEval && (int)$latestEval['id_calculo_jornada'] === $calculationHeaderId) {
+                    $latestId=(int)$latestEval['id'];
+                    $stmtLinks=$this->db->prepare('SELECT id_incidencia_aplicacion AS id FROM op_rh_v2_evaluaciones_incidencias WHERE id_evaluacion_administrativa=? ORDER BY id_incidencia_aplicacion');
+                    $stmtLinks->bind_param('i',$latestId);$stmtLinks->execute();$currentInc=array_map(static fn($r)=>(int)$r['id'],$stmtLinks->get_result()->fetch_all(MYSQLI_ASSOC));$stmtLinks->close();
+                    $stmtLinks=$this->db->prepare('SELECT id_ajuste_administrativo AS id FROM op_rh_v2_evaluaciones_ajustes WHERE id_evaluacion_administrativa=? ORDER BY id_ajuste_administrativo');
+                    $stmtLinks->bind_param('i',$latestId);$stmtLinks->execute();$currentAdj=array_map(static fn($r)=>(int)$r['id'],$stmtLinks->get_result()->fetch_all(MYSQLI_ASSOC));$stmtLinks->close();
+                    sort($incAppIds,SORT_NUMERIC);sort($adjIds,SORT_NUMERIC);
+                    if ($currentInc===$incAppIds && $currentAdj===$adjIds) {
+                        $this->db->commit();
+                        return ['id_evaluacion'=>$latestId,'id_jornada_programada'=>$jornadaId,'id_calculo_jornada'=>$calculationHeaderId,
+                            'estado_evaluacion'=>$latestEval['estado_evaluacion'],'estado_revision_humana'=>$latestEval['estado_revision_humana'],
+                            'is_existing'=>true,'administrative_context_current'=>true,
+                            'incidencias_aplicaciones_ids'=>$incAppIds,'ajustes_ids'=>$adjIds];
+                    }
+                }
+            }
+
             // SHA256 Fingerprint calculation
             $humanAuthorizedFalta = !empty($options['human_authorized_falta']);
-            $fpSuffix = $humanAuthorizedFalta ? '_FALTA_AUTH' : '';
+            $enforceP3gGate = !empty($options['enforce_p3g_human_falta_gate']);
+            $fpSuffix = ($humanAuthorizedFalta ? '_FALTA_AUTH' : '') . ($enforceP3gGate ? '_HUMAN_FALTA_GATE' : '');
             $fpRaw = "{$jornadaId}_{$calculationHeaderId}_{$strInc}_{$strAdj}_{$this->algorithmVersion}_{$this->policyVersion}{$fpSuffix}";
             $fingerprint = hash('sha256', $fpRaw);
 
@@ -433,7 +469,7 @@ class AdministrativeEvaluationService {
             $existing = $stmtExist->get_result()->fetch_assoc();
             $stmtExist->close();
 
-            if ($existing) {
+            if ($existing && (!$latestEval || (int)$existing['id'] === (int)$latestEval['id'])) {
                 $this->db->commit();
                 return [
                     'id_evaluacion' => (int)$existing['id'],
@@ -447,6 +483,27 @@ class AdministrativeEvaluationService {
                     'incidencias_aplicaciones_ids' => $incAppIds,
                     'ajustes_ids' => $adjIds
                 ];
+            }
+
+            // Fingerprints are globally unique and append-only. If an exact
+            // context exists only in older history, chain a new fingerprint
+            // from the current effective revision instead of returning stale
+            // history or violating the unique index. Replays then find this row.
+            if ($existing && $latestEval) {
+                $fingerprint = hash('sha256', $fpRaw . '_AFTER_EVALUATION_' . (int)$latestEval['id']);
+                $stmtExist = $this->db->prepare("SELECT id, revision_numero, estado_evaluacion, estado_revision_humana FROM op_rh_v2_evaluaciones_administrativas WHERE fingerprint_ejecucion = ?");
+                $stmtExist->bind_param('s', $fingerprint);
+                $stmtExist->execute();
+                $existing = $stmtExist->get_result()->fetch_assoc();
+                $stmtExist->close();
+                if ($existing) {
+                    $this->db->commit();
+                    return ['id_evaluacion'=>(int)$existing['id'],'id_jornada_programada'=>$jornadaId,
+                        'id_calculo_jornada'=>$calculationHeaderId,'revision_numero'=>(int)$existing['revision_numero'],
+                        'estado_evaluacion'=>$existing['estado_evaluacion'],'estado_revision_humana'=>$existing['estado_revision_humana'],
+                        'fingerprint_ejecucion'=>$fingerprint,'is_existing'=>true,
+                        'incidencias_aplicaciones_ids'=>$incAppIds,'ajustes_ids'=>$adjIds];
+                }
             }
 
             // 8. Determine next monotonic revision number per ScheduledShift
@@ -503,7 +560,6 @@ class AdministrativeEvaluationService {
                     $evalState = 'REVIEW_REQUIRED';
                     $humanReviewState = 'PENDING_REVIEW';
                 } else if ($p1Status === 'UNMATCHED_NO_PUNCHES' && $p2Status === 'UNMATCHED_NO_PUNCHES') {
-                    $enforceP3gGate = !empty($options['enforce_p3g_human_falta_gate']);
                     if ($l2Status === 'VERIFIED' && empty($applicableAdjs) && (!$enforceP3gGate || $humanAuthorizedFalta)) {
                         // Strict FALTA Prerequisites Satisfied & explicitly authorized by human if gate enforced
                         $evalState = 'FALTA';

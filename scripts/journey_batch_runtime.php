@@ -324,14 +324,27 @@ function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?arra
     require_once __DIR__.'/../modelo/v2/journey/JourneySharedExecutionService.php';
     // Level 2 evaluation and J1/J2 execute under the same existing
     // worker lock. The shared service revalidates its plan before writes.
-    $level2=null; $lateness=null;
-    $afterCalculation = null;
-    if ($latenessFrom !== null && $d >= $latenessFrom) {
-        require_once __DIR__.'/../modelo/v2/journey/AutomaticLatenessClassifier.php';
-        $afterCalculation=static function(array $calculation) use ($db,$w,$s,$d,&$lateness): void {
+    $level2=null; $lateness=null; $administrative=null;
+    require_once __DIR__.'/../modelo/v2/journey/AdministrativeEvaluationService.php';
+    $afterCalculation=static function(array $calculation) use ($db,$w,$s,$d,$latenessFrom,&$lateness,&$administrative): void {
+        // Reconcile M06 only when its current authorized projection differs
+        // from evaluation links. Ordinary shifts do not gain an extra admin
+        // revision on every batch pass.
+        $shiftId=(int)$calculation['id_jornada_programada'];
+        $adminCheck=$db->prepare("SELECT
+            EXISTS(SELECT 1 FROM op_rh_v2_incidencias_maestro m JOIN op_rh_v2_incidencias_revisiones r ON r.id_incidencia_maestro=m.id AND r.revision_numero=m.revision_actual WHERE m.id_personal=? AND m.estado_actual='ACTIVE' AND r.estado_revision='ACTIVE' AND r.aprobado_por_usuario_id IS NOT NULL AND m.fecha_inicio_local<=? AND m.fecha_fin_local>=? AND (m.alcance_incidencia='WORKER' OR (m.alcance_incidencia='WORKPLACE' AND m.id_estacion=?)))
+            OR EXISTS(SELECT 1 FROM op_rh_v2_evaluaciones_incidencias ei JOIN op_rh_v2_evaluaciones_administrativas e ON e.id=ei.id_evaluacion_administrativa WHERE e.id_jornada_programada=? AND e.revision_numero=(SELECT MAX(e2.revision_numero) FROM op_rh_v2_evaluaciones_administrativas e2 WHERE e2.id_jornada_programada=?)) AS needed");
+        $adminCheck->bind_param('issiii',$w,$d,$d,$s,$shiftId,$shiftId);$adminCheck->execute();
+        $reconcile=(bool)$adminCheck->get_result()->fetch_assoc()['needed'];$adminCheck->close();
+        if ($reconcile) {
+            $administrative=(new \modelo\v2\journey\AdministrativeEvaluationService($db))->evaluateCalculationRevision((int)$calculation['id'],['batch_reconciliation'=>true,'enforce_p3g_human_falta_gate'=>true]);
+            if (!empty($administrative['human_decision_preserved'])) { $lateness=['status'=>'HUMAN_DECISION_PRESERVED']; return; }
+        }
+        if ($latenessFrom !== null && $d >= $latenessFrom) {
+            require_once __DIR__.'/../modelo/v2/journey/AutomaticLatenessClassifier.php';
             $lateness=(new \modelo\v2\journey\AutomaticLatenessClassifier($db))->persistUnderWorkerLock((int)$calculation['id'],$w,$s,$d);
-        };
-    }
+        }
+    };
     $result=(new JourneySharedExecutionService($db))->evaluate($w,$s,$d,true,
         static function(int $worker,int $workplace,string $date)use($db,&$level2):void {
             $level2=JourneyBatchProcessor::validateLevel2BeforeExecution(journeyBatchEvaluateLevel2($db,$worker,$workplace,$date));
@@ -339,7 +352,7 @@ function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?arra
         static function(int $worker,int $workplace,string $date)use($db,$coverageAuthorizationContext):void {
             JourneyBatchProcessor::requireExecutablePreview(journeyProcessorDryRun($db,$worker,$workplace,$date,$coverageAuthorizationContext));
         },$afterCalculation);
-    return ['status'=>'EXECUTED','reason'=>'SHARED_JOURNEY_EXECUTION','j1_algorithm'=>$result['pairing']['algorithm_version']??$result['pairing']['algorithm']??null,'level2'=>($level2['skipped']??false)?null:JourneyBatchProcessor::level2Status($level2),'level2_reason'=>$level2['reason']??null,'level2_evaluation_ref'=>$level2['evaluation_ref']??null,'level2_reused'=>$level2['reused']??false,'provisional'=>($level2['provisional']??false)||(($result['pairing']['pairing_status']??null)==='PENDING_SYNC_COMPLETION'),'pairing_id'=>$result['pairing']['pairing_id'],'shift_id'=>$result['shift']['id'],'automatic_lateness'=>$lateness];
+    return ['status'=>'EXECUTED','reason'=>'SHARED_JOURNEY_EXECUTION','j1_algorithm'=>$result['pairing']['algorithm_version']??$result['pairing']['algorithm']??null,'level2'=>($level2['skipped']??false)?null:JourneyBatchProcessor::level2Status($level2),'level2_reason'=>$level2['reason']??null,'level2_evaluation_ref'=>$level2['evaluation_ref']??null,'level2_reused'=>$level2['reused']??false,'provisional'=>($level2['provisional']??false)||(($result['pairing']['pairing_status']??null)==='PENDING_SYNC_COMPLETION'),'pairing_id'=>$result['pairing']['pairing_id'],'shift_id'=>$result['shift']['id'],'administrative_evaluation'=>$administrative,'automatic_lateness'=>$lateness];
 }
 
 

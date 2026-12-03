@@ -1,3 +1,10 @@
+## 2026-12-03 — Batch reconcilia cambios M06 autorizados
+- **Actividad:** `API_RECONCILIADOR_ADMINISTRATIVO_FASE_1`.
+- **Cambios:** El ciclo batch canónico detecta contexto M06 autorizado nuevo o previamente vinculado que dejó de estar vigente y ejecuta `AdministrativeEvaluationService` bajo el lock existente del trabajador. La evaluación activa el gate humano de FALTA y conserva FALTA y decisiones humanas efectivas. Las evaluaciones append-only reutilizan contexto vigente y encadenan una huella nueva cuando la misma huella solo existe en historia anterior. No se modifican el maestro ni las revisiones M06.
+- **Validación:** Runner batch MariaDB 11.8.8 aislada verificó una aplicación M06 activa, repetición sin revisión adicional, revocación sin borrar la aplicación histórica y evaluación efectiva sin vínculo revocado; regresión batch M11 PASS. Clasificador/migración 26/26; plan batch Level 2 37/37; plan de evaluación 21/21; posiciones 12/12; huellas 4/4. E2E global Portal3 publicado exit 0, `STRICT_E2E_ASSERTIONS failures=[]`, con aplicación APPLIED y replay reutilizado. PHP lint y `git diff --check` PASS.
+- **Cobertura administrativa:** La validación integrada ahora incluye A05 (huella histórica), A06 (decisión humana), A07 (jornada sin entrada con gate humano de FALTA activo) y A10 (snapshots de integridad antes/después). A01–A04 y A08–A09 conservan su evidencia previamente aprobada; no se repitieron individualmente en este cierre. Sin migraciones operativas, PREPROD ni despliegue.
+- **Archivos:** `modelo/v2/journey/AdministrativeEvaluationService.php`, `scripts/journey_batch_runtime.php`, `tests/v2_m11_lateness_batch_mariadb_tests.php`, este changelog.
+
 ## 2026-11-30 — Governed punch ingestion atomicity
 - Owner decision: reject unregistered device generations with HTTP 400 before persisting a new raw punch or Level 2 metadata; retain the event identity for a later authorized retry.
 - The governed ingestion path now locks the registered generation and commits or rolls back raw punch and sidecar on the same connection. Existing Level 1 ingestion and historical records remain unchanged.
