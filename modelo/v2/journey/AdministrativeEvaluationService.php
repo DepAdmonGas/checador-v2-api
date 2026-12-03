@@ -343,11 +343,23 @@ class AdministrativeEvaluationService {
             $stmtP1->close();
 
             // 3. Fetch ScheduledShift
-            $stmtS = $this->db->prepare("SELECT id_estacion, tipo_jornada, scheduled_start_utc, scheduled_end_utc FROM op_rh_v2_jornadas_programadas WHERE id = ?");
+            $stmtS = $this->db->prepare("SELECT id_personal, id_estacion, fecha_jornada_local, tipo_jornada, scheduled_start_utc, scheduled_end_utc FROM op_rh_v2_jornadas_programadas WHERE id = ?");
             $stmtS->bind_param("i", $jornadaId);
             $stmtS->execute();
             $shift = $stmtS->get_result()->fetch_assoc();
             $stmtS->close();
+
+            if (!$shift || (int)$shift['id_personal'] !== $workerId
+                || (int)$shift['id_estacion'] !== $stationId
+                || (string)$shift['fecha_jornada_local'] !== $workDate) {
+                throw new RuntimeException('JOURNEY_CALCULATION_SHIFT_MISMATCH');
+            }
+
+            // Portal3 owns the M06 master/revision lifecycle. During canonical
+            // evaluation, API materializes only the derived application rows for
+            // currently authorized incidences that cover this scheduled shift.
+            // The application and resulting evaluation share this transaction.
+            $this->materializeActiveIncidenceApplicationsForShift($p2, $shift);
 
             // 4. Resolve active applicable incidence applications for this shift
             $stmtApps = $this->db->prepare("SELECT 
@@ -357,14 +369,31 @@ class AdministrativeEvaluationService {
                 JOIN op_rh_v2_incidencias_maestro m ON rev.id_incidencia_maestro = m.id
                 WHERE app.id_jornada_programada = ? 
                   AND rev.estado_revision = 'ACTIVE' 
+                  AND rev.revision_numero = m.revision_actual
+                  AND rev.aprobado_por_usuario_id IS NOT NULL
                   AND m.estado_actual = 'ACTIVE'
-                ORDER BY app.id ASC");
-            $stmtApps->bind_param("i", $jornadaId);
-            $stmtApps->execute();
-            $resApps = $stmtApps->get_result();
+                  AND m.id_personal = ?
+                  AND m.fecha_inicio_local <= ?
+                  AND m.fecha_fin_local >= ?
+                  AND (m.alcance_incidencia = 'WORKER'
+                       OR (m.alcance_incidencia = 'WORKPLACE' AND m.id_estacion = ?))
+                ORDER BY app.id ASC
+                FOR UPDATE");
             $applicableApps = [];
-            while ($row = $resApps->fetch_assoc()) {
-                $applicableApps[] = $row;
+            if ((string)$shift['tipo_jornada'] === 'SCHEDULED') {
+                $stmtApps->bind_param("iissi", $jornadaId, $workerId, $workDate, $workDate, $stationId);
+                if (!$stmtApps->execute()) {
+                    $stmtApps->close();
+                    throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
+                }
+                $resApps = $stmtApps->get_result();
+                if (!$resApps) {
+                    $stmtApps->close();
+                    throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
+                }
+                while ($row = $resApps->fetch_assoc()) {
+                    $applicableApps[] = $row;
+                }
             }
             $stmtApps->close();
 
@@ -537,14 +566,110 @@ class AdministrativeEvaluationService {
     /**
      * Helper to apply an incidence revision to matching ScheduledShifts in date range.
      */
+    private function materializeActiveIncidenceApplicationsForShift(array $calculation, array $shift): array {
+        $shiftId = (int)($calculation['id_jornada_programada'] ?? 0);
+        $workerId = (int)($calculation['id_personal'] ?? 0);
+        $stationId = (int)($calculation['id_estacion'] ?? 0);
+        $workDate = (string)($calculation['fecha_jornada_local'] ?? '');
+
+        if ($shiftId <= 0 || $workerId <= 0 || $stationId <= 0 || $workDate === '') {
+            throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_CONTEXT_INVALID');
+        }
+        if ((string)($shift['tipo_jornada'] ?? '') !== 'SCHEDULED') {
+            return [];
+        }
+
+        $stmtM = $this->db->prepare("SELECT
+                m.id, m.id_personal, m.id_estacion, m.alcance_incidencia,
+                m.fecha_inicio_local, m.fecha_fin_local, m.estado_actual, m.revision_actual,
+                r.id AS id_incidencia_revision, r.revision_numero, r.estado_revision,
+                r.aprobado_por_usuario_id
+            FROM op_rh_v2_incidencias_maestro m
+            JOIN op_rh_v2_incidencias_revisiones r
+              ON r.id_incidencia_maestro = m.id
+             AND r.revision_numero = m.revision_actual
+            WHERE m.id_personal = ?
+              AND m.estado_actual = 'ACTIVE'
+              AND m.fecha_inicio_local <= ?
+              AND m.fecha_fin_local >= ?
+              AND r.estado_revision = 'ACTIVE'
+              AND (m.alcance_incidencia = 'WORKER'
+                   OR (m.alcance_incidencia = 'WORKPLACE' AND m.id_estacion = ?)
+                   OR m.alcance_incidencia NOT IN ('WORKER', 'WORKPLACE'))
+            ORDER BY m.id ASC
+            FOR UPDATE");
+        if (!$stmtM) {
+            throw new RuntimeException('ACTIVE_INCIDENCE_QUERY_UNAVAILABLE');
+        }
+        $stmtM->bind_param('issi', $workerId, $workDate, $workDate, $stationId);
+        if (!$stmtM->execute()) {
+            $stmtM->close();
+            throw new RuntimeException('ACTIVE_INCIDENCE_QUERY_FAILED');
+        }
+        $result = $stmtM->get_result();
+        if (!$result) {
+            $stmtM->close();
+            throw new RuntimeException('ACTIVE_INCIDENCE_QUERY_FAILED');
+        }
+
+        $activeIncidences = [];
+        while ($row = $result->fetch_assoc()) {
+            $activeIncidences[] = $row;
+        }
+        $stmtM->close();
+
+        $applicationIds = [];
+        foreach ($activeIncidences as $incidence) {
+            $scope = (string)$incidence['alcance_incidencia'];
+            if ($scope === 'WORKPLACE') {
+                if ($incidence['id_estacion'] === null || (int)$incidence['id_estacion'] <= 0) {
+                    throw new RuntimeException('INCIDENCE_WORKPLACE_SCOPE_INVALID');
+                }
+                if ((int)$incidence['id_estacion'] !== $stationId) continue;
+            }
+            if ($scope !== 'WORKER' && $scope !== 'WORKPLACE') {
+                // The current master schema has no exact ScheduledShift foreign
+                // key for SCHEDULED_SHIFT scope. Do not widen that scope to a
+                // worker or workplace range.
+                throw new RuntimeException('INCIDENCE_SCOPE_CANNOT_BE_RESOLVED');
+            }
+            if ($incidence['aprobado_por_usuario_id'] === null
+                || (int)$incidence['aprobado_por_usuario_id'] <= 0) {
+                throw new RuntimeException('ACTIVE_INCIDENCE_APPROVAL_MISSING');
+            }
+
+            $ids = $this->applyIncidenceRevisionToShifts(
+                (int)$incidence['id'],
+                (int)$incidence['id_incidencia_revision'],
+                $workerId,
+                $incidence['id_estacion'] === null ? null : (int)$incidence['id_estacion'],
+                $scope,
+                (string)$incidence['fecha_inicio_local'],
+                (string)$incidence['fecha_fin_local'],
+                $shiftId
+            );
+            array_push($applicationIds, ...$ids);
+        }
+
+        return $applicationIds;
+    }
+
     private function applyIncidenceRevisionToShifts(
         int $masterId, int $revisionId, int $workerId, ?int $stationId,
-        string $alcance, string $fechaStart, string $fechaEnd
+        string $alcance, string $fechaStart, string $fechaEnd, ?int $onlyShiftId = null
     ): array {
+        if ($alcance !== 'WORKER' && $alcance !== 'WORKPLACE') {
+            throw new RuntimeException('INCIDENCE_SCOPE_CANNOT_BE_RESOLVED');
+        }
+        if ($alcance === 'WORKPLACE' && ($stationId === null || $stationId <= 0)) {
+            throw new RuntimeException('INCIDENCE_WORKPLACE_SCOPE_INVALID');
+        }
+
         $sql = "SELECT id, fecha_jornada_local FROM op_rh_v2_jornadas_programadas 
                 WHERE id_personal = ? 
                   AND fecha_jornada_local >= ? 
-                  AND fecha_jornada_local <= ?";
+                  AND fecha_jornada_local <= ?
+                  AND tipo_jornada = 'SCHEDULED'";
         $types = "iss";
         $binds = [$workerId, $fechaStart, $fechaEnd];
 
@@ -553,22 +678,93 @@ class AdministrativeEvaluationService {
             $types .= "i";
             $binds[] = $stationId;
         }
+        if ($onlyShiftId !== null) {
+            if ($onlyShiftId <= 0) throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_INVALID');
+            $sql .= " AND id = ?";
+            $types .= "i";
+            $binds[] = $onlyShiftId;
+        }
+        $sql .= ' ORDER BY id ASC';
 
         $stmtS = $this->db->prepare($sql);
+        if (!$stmtS) throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_QUERY_UNAVAILABLE');
         $stmtS->bind_param($types, ...$binds);
-        $stmtS->execute();
+        if (!$stmtS->execute()) {
+            $stmtS->close();
+            throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_QUERY_FAILED');
+        }
         $res = $stmtS->get_result();
+        if (!$res) {
+            $stmtS->close();
+            throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_QUERY_FAILED');
+        }
 
         $appIds = [];
-        $stmtApp = $this->db->prepare("INSERT INTO op_rh_v2_incidencias_aplicaciones (id_incidencia_revision, id_jornada_programada, fecha_jornada_local, estado_aplicacion) VALUES (?, ?, ?, 'APPLIED')");
+        $stmtExisting = $this->db->prepare("SELECT id, fecha_jornada_local
+            FROM op_rh_v2_incidencias_aplicaciones
+            WHERE id_incidencia_revision = ? AND id_jornada_programada = ?
+            LIMIT 1");
+        $stmtApp = $this->db->prepare("INSERT INTO op_rh_v2_incidencias_aplicaciones
+            (id_incidencia_revision, id_jornada_programada, fecha_jornada_local, estado_aplicacion)
+            VALUES (?, ?, ?, 'APPLIED')");
+        $stmtVerify = $this->db->prepare("SELECT id, id_incidencia_revision, id_jornada_programada,
+                fecha_jornada_local, estado_aplicacion
+            FROM op_rh_v2_incidencias_aplicaciones WHERE id = ? LIMIT 1");
+        if (!$stmtExisting || !$stmtApp || !$stmtVerify) {
+            $stmtS->close();
+            if ($stmtExisting) $stmtExisting->close();
+            if ($stmtApp) $stmtApp->close();
+            if ($stmtVerify) $stmtVerify->close();
+            throw new RuntimeException('INCIDENCE_APPLICATION_WRITE_UNAVAILABLE');
+        }
         while ($shift = $res->fetch_assoc()) {
             $sId = (int)$shift['id'];
             $fLocal = (string)$shift['fecha_jornada_local'];
+
+            $stmtExisting->bind_param('ii', $revisionId, $sId);
+            if (!$stmtExisting->execute()) {
+                throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
+            }
+            $existingResult = $stmtExisting->get_result();
+            if (!$existingResult) throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
+            $existing = $existingResult->fetch_assoc();
+            $existingResult->free();
+            if ($existing !== null) {
+                if ((string)$existing['fecha_jornada_local'] !== $fLocal) {
+                    throw new RuntimeException('INCIDENCE_APPLICATION_READBACK_MISMATCH');
+                }
+                $appIds[] = (int)$existing['id'];
+                continue;
+            }
+
             $stmtApp->bind_param("iis", $revisionId, $sId, $fLocal);
-            $stmtApp->execute();
-            $appIds[] = (int)$stmtApp->insert_id;
+            if (!$stmtApp->execute()) {
+                throw new RuntimeException('INCIDENCE_APPLICATION_INSERT_FAILED');
+            }
+            $applicationId = (int)$stmtApp->insert_id;
+            if ($applicationId <= 0) {
+                throw new RuntimeException('INCIDENCE_APPLICATION_INSERT_READBACK_FAILED');
+            }
+            $stmtVerify->bind_param('i', $applicationId);
+            if (!$stmtVerify->execute()) {
+                throw new RuntimeException('INCIDENCE_APPLICATION_READBACK_FAILED');
+            }
+            $storedResult = $stmtVerify->get_result();
+            if (!$storedResult) throw new RuntimeException('INCIDENCE_APPLICATION_READBACK_FAILED');
+            $stored = $storedResult->fetch_assoc();
+            $storedResult->free();
+            if ($stored === null
+                || (int)$stored['id_incidencia_revision'] !== $revisionId
+                || (int)$stored['id_jornada_programada'] !== $sId
+                || (string)$stored['fecha_jornada_local'] !== $fLocal
+                || (string)$stored['estado_aplicacion'] !== 'APPLIED') {
+                throw new RuntimeException('INCIDENCE_APPLICATION_READBACK_MISMATCH');
+            }
+            $appIds[] = $applicationId;
         }
+        $stmtExisting->close();
         $stmtApp->close();
+        $stmtVerify->close();
         $stmtS->close();
 
         return $appIds;

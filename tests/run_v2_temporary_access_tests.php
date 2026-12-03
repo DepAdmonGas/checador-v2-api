@@ -49,6 +49,7 @@ class TemporaryAccessV2StrictTestSuite {
         $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_09_28_000001_create_v2_raw_punch_tables.sql');
         $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_10_01_000001_create_v2_temporary_access_tables.sql');
         $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_11_30_000001_add_v2_temporary_access_punch_binding.sql');
+        $this->execSqlFile(__DIR__ . '/../migraciones/v2/2026_11_30_000002_temporary_access_dual_origin_v11.sql');
         mysqli_query($this->conexion, "SET FOREIGN_KEY_CHECKS = 1");
 
         // Dispositivo Estación 1
@@ -60,6 +61,12 @@ class TemporaryAccessV2StrictTestSuite {
         $sqlDisp2 = "INSERT INTO op_rh_v2_dispositivos (id, uuid_dispositivo, id_estacion, nombre, timezone, estado)
                      VALUES (2, 'DEV-TEST-002', 2, 'Lector Estacion 2', 'America/Mexico_City', 1)";
         mysqli_query($this->conexion, $sqlDisp2);
+
+        // Separate validation fixtures keep later assertions independent from
+        // the device-scoped 60-second limiter exercised by cases 22-23.
+        mysqli_query($this->conexion, "INSERT INTO op_rh_v2_dispositivos (id, uuid_dispositivo, id_estacion, nombre, timezone, estado) VALUES
+            (3, 'DEV-TEST-003', 1, 'Lector Estacion 1 validation fixture', 'America/Mexico_City', 1),
+            (4, 'DEV-TEST-004', 1, 'Lector Estacion 1 identity fixture', 'America/Mexico_City', 1)");
 
         // Identidad Personal Ref 150 -> Personal ID 20 (Estacion 1)
         $sqlIdent1 = "INSERT INTO op_rh_v2_dispositivo_identidad_personal
@@ -78,6 +85,12 @@ class TemporaryAccessV2StrictTestSuite {
                       (id_dispositivo, referencia_externa_personal, id_personal, valido_desde, valido_hasta, es_activo)
                       VALUES (1, '180', 30, '2026-01-01 00:00:00', NULL, 1)";
         mysqli_query($this->conexion, $sqlIdent3);
+
+        mysqli_query($this->conexion, "INSERT INTO op_rh_v2_dispositivo_identidad_personal
+            (id_dispositivo, referencia_externa_personal, id_personal, valido_desde, valido_hasta, es_activo) VALUES
+            (3, '150', 20, '2026-01-01 00:00:00', NULL, 1),
+            (3, '180', 30, '2026-01-01 00:00:00', NULL, 1),
+            (4, '150', 20, '2026-01-01 00:00:00', NULL, 1)");
 
         // Personal legacy para join de nombres
         mysqli_query($this->conexion, "INSERT IGNORE INTO op_rh_personal (id, no_colaborador, nombre_completo, id_estacion) VALUES (20, 150, 'Juan Perez Test', 1)");
@@ -116,6 +129,7 @@ class TemporaryAccessV2StrictTestSuite {
 
     public function execSqlFile($filePath) {
         $sql = file_get_contents($filePath);
+        $sql = preg_replace('/^\s*--.*$/m', '', $sql);
         $queries = array_filter(array_map('trim', explode(';', $sql)));
         foreach ($queries as $q) {
             if (!empty($q)) {
@@ -126,6 +140,10 @@ class TemporaryAccessV2StrictTestSuite {
 
     public function run() {
         putenv('JWT_SECRET=Portal3_JWT_Secret_Key_2026_AdmonGas');
+        putenv('CHECADOR_TEMPORARY_PIN_ATTEMPT_ACTIVE_KEY_ID=synthetic-test-attempt');
+        putenv('CHECADOR_TEMPORARY_PIN_ATTEMPT_HMAC_KEY_RING=' . json_encode([
+            'synthetic-test-attempt' => base64_encode(str_repeat('A', 32)),
+        ], JSON_THROW_ON_ERROR));
         echo "=== INICIANDO PRUEBAS AUTOMATIZADAS DE REMEDIACIÓN DE CONTRATO (G8-A2) ===\n\n";
 
         // Guard hashes congelados
@@ -253,24 +271,26 @@ class TemporaryAccessV2StrictTestSuite {
         $service->validatePin($this->conexion, 1, 1, '150', '000000', 'val-uuid-002');
         $valMax = $service->validatePin($this->conexion, 1, 1, '150', '000000', 'val-uuid-003');
         $this->assert($valMax['success'] === false && $valMax['code'] === 403 && $valMax['status'] === 'LOCKED', "23. Al 3er intento fallido la solicitud transiciona atómicamente a LOCKED");
+        $deviceLimited = $service->validatePin($this->conexion, 1, 1, '150', '000000', 'val-uuid-device-rate-limited');
+        $this->assert($deviceLimited['success'] === false && $deviceLimited['code'] === 429 && $deviceLimited['status'] === 'PIN_INPUT_RATE_LIMITED', "23b. El límite persistente bloquea nuevas validaciones del dispositivo tras tres fallos");
 
         // Re-autorizar para pruebas de validación exitosa
         $reqValUuid = 'c71e8400-e29b-41d4-a716-446655440055';
-        $service->createRequest($this->conexion, 1, 1, $reqValUuid, '150');
+        $service->createRequest($this->conexion, 3, 1, $reqValUuid, '150');
         $authValRes = $service->authorizeRequest($this->conexion, array(1), $reqValUuid, 99);
         $valPinCode = $authValRes['data']['temporary_pin'];
 
         // 24. Expired PIN
         $reqExpPinUuid = 'c71e8400-e29b-41d4-a716-446655440044';
-        $service->createRequest($this->conexion, 1, 1, $reqExpPinUuid, '180');
+        $service->createRequest($this->conexion, 3, 1, $reqExpPinUuid, '180');
         $service->authorizeRequest($this->conexion, array(1), $reqExpPinUuid, 99);
         mysqli_query($this->conexion, "UPDATE op_rh_v2_solicitudes_acceso_temporal SET pin_expires_at_utc = '2026-01-01 00:00:00' WHERE request_uuid = '$reqExpPinUuid'");
-        $valExpPin = $service->validatePin($this->conexion, 1, 1, '180', '123456', 'val-uuid-exp');
+        $valExpPin = $service->validatePin($this->conexion, 3, 1, '180', '123456', 'val-uuid-exp');
         $this->assert($valExpPin['success'] === false && $valExpPin['code'] === 400 && $valExpPin['status'] === 'EXPIRED', "24. PIN en estado AUTHORIZED con pin_expires_at_utc en el pasado retorna 400 EXPIRED");
 
         // 25. Valid PIN -> USED
         $valSuccUuid = 'val-uuid-success-001';
-        $valGood = $service->validatePin($this->conexion, 1, 1, '150', $valPinCode, $valSuccUuid);
+        $valGood = $service->validatePin($this->conexion, 3, 1, '150', $valPinCode, $valSuccUuid);
         $this->assert($valGood['success'] === true && $valGood['code'] === 200 && $valGood['data']['status'] === 'VALID', "25. Validar PIN correcto retorna 200 VALID");
 
         // 26. successful_validation_uuid stored
@@ -279,26 +299,26 @@ class TemporaryAccessV2StrictTestSuite {
         $this->assert($rowValStore['status'] === 'USED' && $rowValStore['successful_validation_uuid'] === $valSuccUuid, "26. Transición atómica a status = USED y successful_validation_uuid almacenado");
 
         // 27. Same validation_uuid Lost ACK
-        $valAckReplay = $service->validatePin($this->conexion, 1, 1, '150', $valPinCode, $valSuccUuid);
+        $valAckReplay = $service->validatePin($this->conexion, 3, 1, '150', $valPinCode, $valSuccUuid);
         $this->assert($valAckReplay['success'] === true && $valAckReplay['code'] === 200 && $valAckReplay['data']['status'] === 'VALID', "27. Reintento con mismo validation_uuid por Lost ACK retorna 200 VALID de forma idéntica");
 
         // 28. Different validation_uuid -> ALREADY_USED
-        $valDiffUuid = $service->validatePin($this->conexion, 1, 1, '150', $valPinCode, 'val-uuid-different-002');
+        $valDiffUuid = $service->validatePin($this->conexion, 3, 1, '150', $valPinCode, 'val-uuid-different-002');
         $this->assert($valDiffUuid['success'] === false && $valDiffUuid['code'] === 409 && $valDiffUuid['status'] === 'ALREADY_USED', "28. Revalidación con diferente validation_uuid retorna 409 ALREADY_USED");
 
         // 28a. The same validation UUID cannot acknowledge another worker or a changed PIN.
-        $valCrossWorkerAck = $service->validatePin($this->conexion, 1, 1, '180', $valPinCode, $valSuccUuid);
-        $valChangedPinAck = $service->validatePin($this->conexion, 1, 1, '150', '000000', $valSuccUuid);
+        $valCrossWorkerAck = $service->validatePin($this->conexion, 3, 1, '180', $valPinCode, $valSuccUuid);
+        $valChangedPinAck = $service->validatePin($this->conexion, 3, 1, '150', '000000', $valSuccUuid);
         $this->assert($valCrossWorkerAck['success'] === false && $valCrossWorkerAck['code'] === 409, '28a. Lost ACK UUID reused by another worker/context is rejected');
         $this->assert($valChangedPinAck['success'] === false && $valChangedPinAck['code'] === 409, '28b. Lost ACK UUID with a different PIN is rejected');
 
         // 28c. A later authorized PIN for the same worker is independent of prior USED history.
         $reqNextPinUuid = 'c71e8400-e29b-41d4-a716-446655440056';
-        $service->createRequest($this->conexion, 1, 1, $reqNextPinUuid, '150');
+        $service->createRequest($this->conexion, 3, 1, $reqNextPinUuid, '150');
         $nextAuth = $service->authorizeRequest($this->conexion, array(1), $reqNextPinUuid, 99);
         $nextPin = $nextAuth['data']['temporary_pin'];
         $nextValidationUuid = 'val-uuid-next-001';
-        $nextPinResult = $service->validatePin($this->conexion, 1, 1, '150', $nextPin, $nextValidationUuid);
+        $nextPinResult = $service->validatePin($this->conexion, 3, 1, '150', $nextPin, $nextValidationUuid);
         $oldHistory = mysqli_query($this->conexion, "SELECT status FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid = '$reqValUuid'");
         $oldHistoryRow = mysqli_fetch_assoc($oldHistory);
         $this->assert($nextPinResult['success'] === true && $nextPinResult['data']['request_uuid'] === $reqNextPinUuid, '28c. A new PIN is valid after an earlier PIN reached USED');
@@ -309,22 +329,22 @@ class TemporaryAccessV2StrictTestSuite {
         $this->assert($valWrongDev['success'] === false, "29. Intento de validación con dispositivo cruzado falla");
 
         // 30. Wrong station replay
-        $valWrongSt = $service->validatePin($this->conexion, 1, 2, '150', $valPinCode, 'val-uuid-wrong-st');
+        $valWrongSt = $service->validatePin($this->conexion, 3, 2, '150', $valPinCode, 'val-uuid-wrong-st');
         $this->assert($valWrongSt['success'] === false, "30. Intento de validación con estación cruzada falla");
 
         // 31. Wrong worker replay
-        $valWrongWk = $service->validatePin($this->conexion, 1, 1, '180', $valPinCode, 'val-uuid-wrong-wk');
+        $valWrongWk = $service->validatePin($this->conexion, 3, 1, '180', $valPinCode, 'val-uuid-wrong-wk');
         $this->assert($valWrongWk['success'] === false, "31. Intento de validación con trabajador cruzado falla");
 
         // 31a-31b. Device state and active identity are revalidated.
-        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivos SET estado = 0 WHERE id = 1");
-        $valRevokedDevice = $service->validatePin($this->conexion, 1, 1, '150', $nextPin, 'val-uuid-device-revoked');
-        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivos SET estado = 1 WHERE id = 1");
+        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivos SET estado = 0 WHERE id = 3");
+        $valRevokedDevice = $service->validatePin($this->conexion, 3, 1, '150', $nextPin, 'val-uuid-device-revoked');
+        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivos SET estado = 1 WHERE id = 3");
         $this->assert($valRevokedDevice['success'] === false && $valRevokedDevice['code'] === 401, '31b. Revoked device is rejected inside validation transaction');
 
-        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivo_identidad_personal SET es_activo = 0 WHERE id_dispositivo = 1 AND referencia_externa_personal = '150'");
-        $valRevokedIdentity = $service->validatePin($this->conexion, 1, 1, '150', $nextPin, 'val-uuid-identity-revoked');
-        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivo_identidad_personal SET es_activo = 1 WHERE id_dispositivo = 1 AND referencia_externa_personal = '150'");
+        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivo_identidad_personal SET es_activo = 0 WHERE id_dispositivo = 4 AND referencia_externa_personal = '150'");
+        $valRevokedIdentity = $service->validatePin($this->conexion, 4, 1, '150', $nextPin, 'val-uuid-identity-revoked');
+        mysqli_query($this->conexion, "UPDATE op_rh_v2_dispositivo_identidad_personal SET es_activo = 1 WHERE id_dispositivo = 4 AND referencia_externa_personal = '150'");
         $this->assert($valRevokedIdentity['success'] === false && $valRevokedIdentity['status'] === 'WORKER_NOT_FOUND', '31c. Revoked device-worker identity is rejected');
 
         // 32. Device Auth invalid
@@ -381,10 +401,19 @@ class TemporaryAccessV2StrictTestSuite {
         $getEmpty = $service->getPendingRequestsForPortal3($this->conexion, array());
         $this->assert(empty($getEmpty['data']), "41. GET /requests para supervisor sin estaciones retorna array vacío de forma segura");
 
-        // 42. PIN absent new logs (Verificación de código fuente)
+        // 42. Structured issuance diagnostics contain only bounded fields; the
+        // dedicated diagnostics suite also checks that PINs and key sentinels never appear.
         $controllerSrc = file_get_contents(__DIR__ . '/../modelo/v2/TemporaryAccessV2Controller.php');
         $serviceSrc = file_get_contents(__DIR__ . '/../modelo/v2/TemporaryAccessV2Service.php');
-        $this->assert(strpos($controllerSrc, 'error_log') === false && strpos($serviceSrc, 'error_log') === false, "42. Verificado que no hay impresiones ni logs de PINs planos");
+        $diagStart = strpos($serviceSrc, 'public static function logDirectIssuanceFailure');
+        $diagEnd = $diagStart === false ? false : strpos($serviceSrc, 'public function rejectRequest', $diagStart);
+        $diagSource = ($diagStart !== false && $diagEnd !== false) ? substr($serviceSrc, $diagStart, $diagEnd - $diagStart) : '';
+        $safeDiagnostic = $diagSource !== '' && str_contains($diagSource, "'stage' => \$stage")
+            && str_contains($diagSource, "'exception_class' =>") && str_contains($diagSource, "'error_code' =>")
+            && str_contains($diagSource, "'sqlstate' =>") && str_contains($diagSource, 'error_log(')
+            && !str_contains($diagSource, '$temporaryPin') && !str_contains($diagSource, '$pinHash')
+            && !str_contains($diagSource, '$token') && !str_contains($diagSource, 'Authorization');
+        $this->assert($safeDiagnostic && !str_contains($controllerSrc, 'error_log('), "42. Diagnóstico estructurado acotado sin PIN, token ni credenciales");
 
         // 43. Only 7 official statuses
         $officialStatuses = array('PENDING', 'AUTHORIZED', 'REJECTED', 'EXPIRED', 'LOCKED', 'USED', 'CANCELLED');

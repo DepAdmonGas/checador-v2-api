@@ -27,6 +27,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/test_bootstrap_guard.php';
+
 $host = getenv('DB_HOST') ?: '127.0.0.1';
 $user = getenv('DB_USER') ?: 'root';
 $pass = getenv('DB_PASS') ?: 'kimera';
@@ -183,6 +185,18 @@ function get_table_checksum($db, string $table): string
 echo "=== Setting up P3G-D Test Fixtures in {$dbName} ===\n";
 
 $db->query("SET FOREIGN_KEY_CHECKS = 0");
+
+// The disposable fixture must include the canonical-locality ↔ physical-station
+// map consumed by JWT scope resolution. The baseline schema intentionally ships
+// empty catalogs, so fixed workplace IDs 1 and 2 are seeded here explicitly.
+$db->query("DELETE FROM op_rh_localidades WHERE id IN (1, 2)");
+$db->query("DELETE FROM tb_estaciones WHERE id IN (1, 2)");
+$db->query("INSERT INTO tb_estaciones (id, numlista, nombre, estatus) VALUES
+    (1, 930001, 'P3GD Synthetic Station 1', 0),
+    (2, 930002, 'P3GD Synthetic Station 2', 0)");
+$db->query("INSERT INTO op_rh_localidades (id, numlista, localidad, recuperacion_vapores) VALUES
+    (1, 930001, 'P3GD Synthetic Locality 1', ''),
+    (2, 930002, 'P3GD Synthetic Locality 2', '')");
 
 // Unique run worker IDs to avoid touching immutable tables
 $runId = 893000 + ((int)(microtime(true) * 1000) % 90000);
@@ -358,6 +372,12 @@ $db->query("INSERT INTO op_rh_v2_incidencias_revisiones (id_incidencia_maestro, 
            ({$mIdRev}, 2, 'CANCELLED', 'Cancelada', 983, 984)");
 
 $db->query("SET FOREIGN_KEY_CHECKS = 1");
+
+// Minimal no-write sentinels for the legacy dual-write regression. The P3G-D
+// endpoint must leave these snapshots unchanged; production legacy DDL is not
+// required by this synthetic API-boundary test.
+$db->query("CREATE TABLE IF NOT EXISTS op_rh_personal_asistencia (id INT NULL) ENGINE=InnoDB");
+$db->query("CREATE TABLE IF NOT EXISTS op_rh_personal_asistencia_incidencia (id INT NULL) ENGINE=InnoDB");
 
 // JWT Tokens
 $readerJwt      = 'Bearer ' . make_p3gd_jwt(['sub' => 981], $jwtSecret);

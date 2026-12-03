@@ -35,7 +35,8 @@ try {
     $coverageAuthorizationContext = ['principal_type'=>'SERVICE','service_id'=>$config['service_id'],'system_uid'=>posix_geteuid(),'stations'=>$config['stations']];
     if (isset($opts['execute']) && (($config['execution_enabled'] ?? false) !== true || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED') !== '1')) throw new RuntimeException('EXECUTION_DISABLED');
     $isPreprod = ($config['environment'] ?? 'development') === 'preprod';
-    if (!$isPreprod && (!in_array(getenv('DB_HOST'), ['localhost','127.0.0.1','::1'], true) || getenv('DB_NAME') !== 'bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+    $isE2e = !$isPreprod && getenv('APP_ENV') === 'test' && getenv('CHECADOR_E2E_ISOLATED') === '1' && getenv('DB_HOST') === 'localhost' && getenv('DB_NAME') === 'checador_batch_isolated_v1';
+    if (!$isPreprod && !$isE2e && (!in_array(getenv('DB_HOST'), ['localhost','127.0.0.1','::1'], true) || getenv('DB_NAME') !== 'bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
     require_once __DIR__ . '/../modelo/BD.php';
     require_once __DIR__ . '/../modelo/v2/shift/ScheduleResolutionService.php';
     if ($isPreprod) {
@@ -44,7 +45,11 @@ try {
     } else {
         $db = (new BD())->conectarBD();
         $databaseIdentity=$db->query('SELECT DATABASE() AS database_name')->fetch_assoc();
-        if (($databaseIdentity['database_name']??null)!=='bd_admongas') throw new RuntimeException('DATABASE_SCOPE_DENIED');
+        if ($isE2e) {
+            require_once __DIR__.'/ChecadorE2EIsolation.php';
+            $row=$db->query('SELECT DATABASE() AS db, @@socket AS socket, @@datadir AS datadir, @@port AS port, @@skip_networking AS skip_networking, @@pid_file AS pid_file, CURRENT_USER() AS principal')->fetch_assoc();
+            if (!str_contains(strtolower($db->host_info),'socket') || !ChecadorE2EIsolation::verify($row, (string)getenv('JOURNEY_BATCH_TEST_SOCKET'))) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+        } elseif (($databaseIdentity['database_name']??null)!=='bd_admongas') throw new RuntimeException('DATABASE_SCOPE_DENIED');
     }
     JourneyEnvironmentProfile::requireUtcSession($db);
     if (isset($opts['execute'])) {

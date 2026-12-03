@@ -213,7 +213,8 @@ $assert($legacyReplayStatus===200 && ($legacyReplayReply['status']??null)==='ALR
 // Request UUID: exact retry succeeds; payload/context reuse is rejected.
 $request1=$uuid4();
 [$status,$response]=$createRequest($deviceA,$request1);
-$assert($status===201 && ($response['request_status']??null)==='PENDING','real HTTP request creation');
+$assert($status===201 && ($response['request_status']??null)==='PENDING',
+    'real HTTP request creation: '.json_encode(['http'=>$status,'response'=>$response]));
 [$status,$response]=$createRequest($deviceA,$request1);
 $assert($status===201 && ($response['request_status']??null)==='PENDING' && (int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid='".$db->real_escape_string($request1)."'")->fetch_assoc()['n']===1,
     'same request_uuid and identical context is idempotent: '.json_encode(['http'=>$status,'response'=>$response]));
@@ -228,7 +229,8 @@ $assert($status===409,'same request_uuid with different station is rejected');
 
 $pin1='074215'; $authorizeFixture($request1,$pin1); $validation1=$uuid4();
 [$status,$validation]=$validatePin($deviceA,'worker-a',$pin1,$validation1);
-$assert($status===200 && ($validation['status']??null)==='VALID' && ($validation['request_uuid']??null)===$request1,'real HTTP PIN validation consumes authorization');
+$assert($status===200 && ($validation['status']??null)==='VALID' && ($validation['request_uuid']??null)===$request1,
+    'real HTTP PIN validation consumes authorization: '.json_encode(['http'=>$status,'response'=>$validation]));
 $stateStmt=$db->prepare('SELECT status,punch_binding_state,linked_punch_event_uuid FROM op_rh_v2_solicitudes_acceso_temporal WHERE request_uuid=?');
 $stateStmt->bind_param('s',$request1); $stateStmt->execute(); $afterValidation=$stateStmt->get_result()->fetch_assoc(); $stateStmt->close();
 $assert($afterValidation['status']==='USED' && $afterValidation['punch_binding_state']==='PENDING'

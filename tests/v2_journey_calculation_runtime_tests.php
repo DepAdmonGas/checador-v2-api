@@ -64,6 +64,8 @@ $shiftUp     = __DIR__ . '/../migraciones/v2/2026_10_06_000001_create_v2_shift_s
 $pairingUp   = __DIR__ . '/../migraciones/v2/2026_10_07_000001_create_v2_journey_pairing_tables.sql';
 $calcUp      = __DIR__ . '/../migraciones/v2/2026_10_07_000002_create_v2_journey_calculation_tables.sql';
 $l2Up        = __DIR__ . '/../migraciones/v2/2026_10_05_000002_create_v2_level2_server_tables.sql';
+$timezoneUp = __DIR__ . '/../migraciones/v2/2026_10_12_000001_create_v2_workplace_timezone_authority.sql';
+$attendancePolicyUp = __DIR__ . '/../migraciones/v2/2026_11_03_000001_create_attendance_policy_versions.sql';
 $shiftDown   = __DIR__ . '/../migraciones/v2/2026_10_06_000001_rollback_v2_shift_scheduling_tables.sql';
 $pairingDown = __DIR__ . '/../migraciones/v2/2026_10_07_000001_rollback_v2_journey_pairing_tables.sql';
 $calcDown    = __DIR__ . '/../migraciones/v2/2026_10_07_000002_rollback_v2_journey_calculation_tables.sql';
@@ -84,6 +86,50 @@ run_sql_script($conexion, $l2Up);
 run_sql_script($conexion, $shiftUp);
 run_sql_script($conexion, $pairingUp);
 run_sql_script($conexion, $calcUp);
+run_sql_script($conexion, $timezoneUp);
+run_sql_script($conexion, $attendancePolicyUp);
+foreach ([
+    'op_rh_personal' => 'no_colaborador',
+    'op_rh_personal_localidad_version' => null
+] as $table => $column) {
+    $schemaCheck = $conexion->prepare('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1');
+    $schemaCheck->bind_param('s', $table);
+    $schemaCheck->execute();
+    $tableExists = $schemaCheck->get_result()->fetch_row() !== null;
+    $schemaCheck->close();
+    if (!$tableExists) {
+        if ($table === 'op_rh_personal_localidad_version') {
+            run_sql_script($conexion, __DIR__ . '/fixtures/op_rh_personal_localidad_version.sql');
+        } else {
+            throw new RuntimeException('Canonical worker table is unavailable in the isolated test database.');
+        }
+    } elseif ($column !== null) {
+        $columnCheck = $conexion->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? LIMIT 1');
+        $columnCheck->bind_param('ss', $table, $column);
+        $columnCheck->execute();
+        $columnExists = $columnCheck->get_result()->fetch_row() !== null;
+        $columnCheck->close();
+        if (!$columnExists) run_sql_script($conexion, __DIR__ . '/fixtures/t09_personal_no_colaborador.sql');
+    }
+}
+// The M11 parameter columns are introduced by an approved additive migration.
+// Reconcile only missing columns in this guarded synthetic test database so
+// reruns work against either the pre-M11 or current test schema.
+foreach ([
+    'early_entry_allowed_minutes' => 'SMALLINT UNSIGNED NULL',
+    'duplicate_punch_window_minutes' => 'SMALLINT UNSIGNED NULL',
+    'exit_priority_window_minutes' => 'SMALLINT UNSIGNED NULL'
+] as $column => $definition) {
+    $columnCheck = $conexion->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? LIMIT 1');
+    $tableName = 'op_rh_v2_attendance_policy_versions';
+    $columnCheck->bind_param('ss', $tableName, $column);
+    $columnCheck->execute();
+    $columnExists = $columnCheck->get_result()->fetch_row() !== null;
+    $columnCheck->close();
+    if (!$columnExists && !$conexion->query("ALTER TABLE op_rh_v2_attendance_policy_versions ADD COLUMN {$column} {$definition}")) {
+        throw new RuntimeException('Could not prepare isolated M11 policy schema: ' . $conexion->error);
+    }
+}
 
 $passedCount = 0;
 $failedCount = 0;
@@ -103,7 +149,7 @@ $calcService    = new JourneyCalculationService($conexion);
 $level2Service  = new Level2ServerService();
 
 // Fixtures base
-$workerId = 900;
+$workerId = random_int(1000000000, 1900000000);
 $workplaceNumlista = random_int(900000, 1900000000);
 $stmtStation = $conexion->prepare('INSERT INTO tb_estaciones (numlista, nombre, estatus) VALUES (?, ?, 0)');
 $stationName = 'Synthetic calculation station';
@@ -118,6 +164,24 @@ $stmtLocality->bind_param('iss', $workplaceNumlista, $localityName, $emptyValue)
 $stmtLocality->execute();
 $stationId = (int)$stmtLocality->insert_id;
 $stmtLocality->close();
+$workerName = 'Synthetic calculation worker';
+$stmtWorker = $conexion->prepare('INSERT INTO op_rh_personal (id, no_colaborador, id_estacion, nombre_completo, estado) VALUES (?, ?, ?, ?, 1)');
+$stmtWorker->bind_param('iiis', $workerId, $workerId, $stationId, $workerName);
+$stmtWorker->execute();
+$stmtWorker->close();
+$GLOBALS['calculationWorkerNumber'] = (string)$workerId;
+$stmtMembership = $conexion->prepare("INSERT INTO op_rh_personal_localidad_version (worker_id, workplace_id, valid_from_utc, valid_to_utc, recorded_at_utc, recorded_by, reason) VALUES (?, ?, '2020-01-01 00:00:00.000000', NULL, UTC_TIMESTAMP(6), NULL, 'Synthetic J2 runtime membership')");
+$stmtMembership->bind_param('ii', $workerId, $stationId);
+$stmtMembership->execute();
+$stmtMembership->close();
+
+// Preserve the real workplace-timezone context. This historical J2 fixture
+// intentionally has no effective V1.1 policy, so it continues to exercise
+// the contract's V1.0 compatibility path.
+$stmtTimezone = $conexion->prepare("INSERT INTO op_rh_v2_localidades_zonas_horarias (id_localidad, timezone_iana, valido_desde) VALUES (?, 'UTC', '2020-01-01')");
+$stmtTimezone->bind_param('i', $stationId);
+$stmtTimezone->execute();
+$stmtTimezone->close();
 
 $deviceUuid = 'DEV_CALC_' . bin2hex(random_bytes(8));
 $stmtDevice = $conexion->prepare('INSERT INTO op_rh_v2_dispositivos (uuid_dispositivo, id_estacion, nombre, estado) VALUES (?, ?, \'Dev Calc\', 1)');
@@ -215,6 +279,14 @@ function ensure_verified_level2_day(mysqli $db, string $workDate): void {
 
 // Helper para crear jornada programada
 function create_shift(mysqli $db, int $workerId, int $stationId, string $workDate, string $tipoJornada = 'SCHEDULED', ?string $startUtc = null, ?string $endUtc = null, array $payloadSegs = []): int {
+    if ($tipoJornada === 'SCHEDULED' && $payloadSegs === [] && $startUtc !== null && $endUtc !== null) {
+        $payloadSegs = [[
+            'ordinal' => 1,
+            'tipo_segmento' => 'WORK',
+            'scheduled_start_utc' => $startUtc,
+            'scheduled_end_utc' => $endUtc
+        ]];
+    }
     $json = json_encode($payloadSegs);
     $stmt = $db->prepare("INSERT INTO op_rh_v2_jornadas_programadas (id_personal, id_estacion, fecha_jornada_local, tipo_jornada, scheduled_start_utc, scheduled_end_utc, payload_segmentos_json) VALUES (?, ?, ?, ?, ?, ?, ?)");
     $stmt->bind_param("iisssss", $workerId, $stationId, $workDate, $tipoJornada, $startUtc, $endUtc, $json);
@@ -230,8 +302,9 @@ function create_punch(mysqli $db, int $workerId, int $stationId, string $occurre
     $deviceId = (int)$GLOBALS['calculationDeviceId'];
     $physicalStationId = (int)$GLOBALS['calculationPhysicalStationId'];
     $uuid = 'PUNCH_CALC_' . uniqid();
-    $stmt = $db->prepare("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, id_personal_resuelto, referencia_externa_personal, source_timestamp_raw, ocurrido_at_utc, recibido_at_utc) VALUES (?, ?, ?, ?, 'EXT_900', ?, ?, NOW())");
-    $stmt->bind_param("siiiss", $uuid, $deviceId, $physicalStationId, $workerId, $occurredUtc, $occurredUtc);
+    $stmt = $db->prepare('INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, id_personal_resuelto, referencia_externa_personal, source_timestamp_raw, ocurrido_at_utc, recibido_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
+    $externalWorkerReference = (string)$GLOBALS['calculationWorkerNumber'];
+    $stmt->bind_param("siiisss", $uuid, $deviceId, $physicalStationId, $workerId, $externalWorkerReference, $occurredUtc, $occurredUtc);
     $stmt->execute();
     $id = (int)$stmt->insert_id;
     $stmt->close();
@@ -285,6 +358,46 @@ $assert_test(
     (int)$c02Res['segundos_trabajados_totales'] === 29700,
     'C03, C04, C05, C06, C07',
     'Signed deltas (-300s, +600s) and outside-schedule candidate seconds (900s) derived correctly'
+);
+
+// C03: Late arrival is persisted as a neutral positive J2 delta, not RETARDO.
+$shiftLate = create_shift($conexion, $workerId, $stationId, '2026-10-18', 'SCHEDULED', '2026-10-18 08:00:00', '2026-10-18 16:00:00');
+create_punch($conexion, $workerId, $stationId, '2026-10-18 08:10:00'); // 10m after scheduled start
+create_punch($conexion, $workerId, $stationId, '2026-10-18 16:00:00');
+$lateP1 = journeyTestPair($conexion, $pairingService, $shiftLate);
+$lateP2 = journeyTestCalculate($conexion, $calcService, (int)$lateP1['pairing_id']);
+$lateCalcId = (int)$lateP2['id'];
+$lateReadback = $conexion->query("SELECT h.estado_calculo, h.segundos_trabajados_totales, s.delta_llegada_segundos
+    FROM op_rh_v2_calculos_jornada h
+    JOIN op_rh_v2_calculos_segmentos s ON s.id_calculo_jornada = h.id AND s.ordinal_segmento = 1
+    WHERE h.id = {$lateCalcId}")->fetch_assoc();
+$assert_test(
+    $lateReadback !== null &&
+    $lateReadback['estado_calculo'] === 'CALCULATED' &&
+    (int)$lateReadback['delta_llegada_segundos'] === 600 &&
+    (int)$lateReadback['segundos_trabajados_totales'] === 28200,
+    'C03-PERSISTED',
+    'Late arrival persists as +600s factual delta and 28200 worked seconds; no P2 RETARDO classification'
+);
+
+// Early departure is likewise persisted as a neutral signed factual delta.
+$shiftEarlyDeparture = create_shift($conexion, $workerId, $stationId, '2026-10-19', 'SCHEDULED', '2026-10-19 08:00:00', '2026-10-19 16:00:00');
+create_punch($conexion, $workerId, $stationId, '2026-10-19 08:00:00');
+create_punch($conexion, $workerId, $stationId, '2026-10-19 15:45:00');
+$earlyDepartureP1 = journeyTestPair($conexion, $pairingService, $shiftEarlyDeparture);
+$earlyDepartureP2 = journeyTestCalculate($conexion, $calcService, (int)$earlyDepartureP1['pairing_id']);
+$earlyDepartureCalcId = (int)$earlyDepartureP2['id'];
+$earlyDepartureReadback = $conexion->query("SELECT h.estado_calculo, h.segundos_trabajados_totales, s.delta_salida_segundos
+    FROM op_rh_v2_calculos_jornada h
+    JOIN op_rh_v2_calculos_segmentos s ON s.id_calculo_jornada = h.id AND s.ordinal_segmento = 1
+    WHERE h.id = {$earlyDepartureCalcId}")->fetch_assoc();
+$assert_test(
+    $earlyDepartureReadback !== null &&
+    $earlyDepartureReadback['estado_calculo'] === 'CALCULATED' &&
+    (int)$earlyDepartureReadback['delta_salida_segundos'] === -900 &&
+    (int)$earlyDepartureReadback['segundos_trabajados_totales'] === 27900,
+    'C04-PERSISTED',
+    'Early departure persists as -900s factual delta and 27900 worked seconds; no administrative classification'
 );
 
 // C09 & C10: Normal 2-segment split shift excluding unworked split gap

@@ -68,6 +68,8 @@ VALUES
 SQL
 mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_tempaccess_binding \
   < migraciones/v2/2026_11_30_000001_add_v2_temporary_access_punch_binding.sql >/dev/null
+mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_tempaccess_binding \
+  < migraciones/v2/2026_11_30_000002_temporary_access_dual_origin_v11.sql >/dev/null
 
 # A fresh installation is also the base table followed by the additive change.
 mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" \
@@ -87,6 +89,8 @@ export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_t
 export APP_ENV=testing CHECADOR_DEPLOYMENT_PROFILE=testing
 export RAW_PUNCH_INTEGRITY_MANDATORY=true RAW_PUNCH_ACTIVE_KEY_ID=temp-binding-test-key
 export RAW_PUNCH_KEY_RING='{"temp-binding-test-key":"synthetic-temporary-access-binding-integrity-secret"}'
+export CHECADOR_TEMPORARY_PIN_ATTEMPT_ACTIVE_KEY_ID=temp-binding-attempt-key
+export CHECADOR_TEMPORARY_PIN_ATTEMPT_HMAC_KEY_RING="$(php -r 'echo json_encode(["temp-binding-attempt-key"=>base64_encode(str_repeat("A",32))], JSON_THROW_ON_ERROR);')"
 export TAMB_TEST_SOCKET="$TROOT/mysql.sock"
 export TAMB_TEST_URL_A='http://127.0.0.1:18095/api/v2/punch-events'
 export TAMB_TEST_URL_B='http://127.0.0.1:18096/api/v2/punch-events'

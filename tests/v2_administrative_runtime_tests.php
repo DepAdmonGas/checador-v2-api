@@ -10,6 +10,7 @@ require_once __DIR__ . '/../modelo/BD.php';
 require_once __DIR__ . '/../modelo/v2/journey/JourneyPairingService.php';
 require_once __DIR__ . '/../modelo/v2/journey/JourneyCalculationService.php';
 require_once __DIR__ . '/../modelo/v2/journey/AdministrativeEvaluationService.php';
+require_once __DIR__ . '/journey_runtime_lock_helper.php';
 
 use modelo\v2\journey\JourneyCalculationService;
 use modelo\v2\journey\AdministrativeEvaluationService;
@@ -111,7 +112,9 @@ $adminService   = new AdministrativeEvaluationService($conexion);
 
 // Fixtures base
 $workerId  = 950;
-$stationId = 30;
+$workplace = create_workplace_identity($conexion);
+$stationId = $workplace['locality_id'];
+$physicalStationId = $workplace['physical_station_id'];
 
 function create_shift(mysqli $db, int $workerId, int $stationId, string $workDate, string $tipoJornada = 'SCHEDULED', ?string $startUtc = null, ?string $endUtc = null): int {
     $stmt = $db->prepare("INSERT INTO op_rh_v2_jornadas_programadas (id_personal, id_estacion, fecha_jornada_local, tipo_jornada, scheduled_start_utc, scheduled_end_utc) VALUES (?, ?, ?, ?, ?, ?)");
@@ -122,10 +125,57 @@ function create_shift(mysqli $db, int $workerId, int $stationId, string $workDat
     return $id;
 }
 
-function create_punch(mysqli $db, int $workerId, int $stationId, string $occurredUtc): int {
+/** Match the canonical locality stored on shifts to the physical station stored on punches. */
+function create_workplace_identity(mysqli $db): array {
+    $paddingNumlista = random_int(900000, 1900000000);
+    $paddingLabel = 'Synthetic unrelated locality padding';
+    $paddingEmpty = '';
+    $padding = $db->prepare('INSERT INTO op_rh_localidades (numlista, localidad, recuperacion_vapores) VALUES (?, ?, ?)');
+    $padding->bind_param('iss', $paddingNumlista, $paddingLabel, $paddingEmpty);
+    $padding->execute();
+    $padding->close();
+
+    $numlista = random_int(900000, 1900000000);
+    $station = $db->prepare("INSERT INTO tb_estaciones (numlista, nombre, estatus) VALUES (?, 'Synthetic administrative runtime station', 0)");
+    $station->bind_param('i', $numlista);
+    $station->execute();
+    $physicalStationId = (int)$station->insert_id;
+    $station->close();
+
+    $locality = $db->prepare("INSERT INTO op_rh_localidades (numlista, localidad, recuperacion_vapores) VALUES (?, 'Synthetic administrative runtime locality', '')");
+    $locality->bind_param('i', $numlista);
+    $locality->execute();
+    $localityId = (int)$locality->insert_id;
+    $locality->close();
+
+    return ['locality_id' => $localityId, 'physical_station_id' => $physicalStationId];
+}
+
+/** Add the authoritative Level 2 result consumed by this suite's admin scenarios. */
+function create_verified_level2(mysqli $db, int $stationId, string $workDate, bool $zeroGovernedEvents = false): void {
+    $from = $workDate . ' 00:00:00';
+    $to = (new DateTimeImmutable($from, new DateTimeZone('UTC')))->modify('+1 day')->format('Y-m-d H:i:s');
+    $evaluationRef = 'EVAL_ADMIN_RUNTIME_' . bin2hex(random_bytes(8));
+    $generations = '[]';
+    $digest = hash('sha256', $evaluationRef);
+    $evidence = json_encode(['fixture' => 'authoritative-level2-input-for-administrative-runtime'], JSON_THROW_ON_ERROR);
+    $stmt = $db->prepare("INSERT INTO op_rh_v2_level2_window_evaluations
+        (evaluation_ref, id_estacion, window_from_utc, window_to_utc, coverage_policy_ref,
+         relevant_device_generations_json, delivery_completeness, operational_coverage,
+         time_window_attribution, window_level2_status, has_zero_governed_events,
+         evaluated_at_utc, manifest_digest, canonical_evidence_json)
+        VALUES (?, ?, ?, ?, 'POLICY_V1.0_DEFAULT', ?, 'VERIFIED', 'VERIFIED',
+                'VERIFIED', 'VERIFIED', ?, UTC_TIMESTAMP(), ?, ?)");
+    $zeroEvents = $zeroGovernedEvents ? 1 : 0;
+    $stmt->bind_param('sisssiss', $evaluationRef, $stationId, $from, $to, $generations, $zeroEvents, $digest, $evidence);
+    $stmt->execute();
+    $stmt->close();
+}
+
+function create_punch(mysqli $db, int $workerId, int $physicalStationId, string $occurredUtc): int {
     $uuid = 'PUNCH_ADM_' . uniqid('', true);
     $stmt = $db->prepare("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, id_personal_resuelto, referencia_externa_personal, source_timestamp_raw, ocurrido_at_utc, recibido_at_utc) VALUES (?, 150, ?, ?, 'EXT_950', ?, ?, NOW())");
-    $stmt->bind_param("siiss", $uuid, $stationId, $workerId, $occurredUtc, $occurredUtc);
+    $stmt->bind_param("siiss", $uuid, $physicalStationId, $workerId, $occurredUtc, $occurredUtc);
     $stmt->execute();
     $id = (int)$stmt->insert_id;
     $stmt->close();
@@ -134,11 +184,12 @@ function create_punch(mysqli $db, int $workerId, int $stationId, string $occurre
 
 // R01-R09: Normal complete shift without incidence
 $s1 = create_shift($conexion, $workerId, $stationId, '2026-10-20', 'SCHEDULED', '2026-10-20 08:00:00', '2026-10-20 16:00:00');
-create_punch($conexion, $workerId, $stationId, '2026-10-20 08:00:00');
-create_punch($conexion, $workerId, $stationId, '2026-10-20 16:00:00');
+create_punch($conexion, $workerId, $physicalStationId, '2026-10-20 08:00:00');
+create_punch($conexion, $workerId, $physicalStationId, '2026-10-20 16:00:00');
+create_verified_level2($conexion, $physicalStationId, '2026-10-20');
 
-$p1Rev1 = $pairingService->pairScheduledShift($s1);
-$c1Res  = $calcService->calculatePairingRevision((int)$p1Rev1['pairing_id']);
+$p1Rev1 = journeyTestPair($conexion, $pairingService, $s1);
+$c1Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev1['pairing_id']);
 $e1Res  = $adminService->evaluateCalculationRevision((int)$c1Res['id']);
 
 $assert_test(
@@ -161,10 +212,106 @@ $assert_test(
     'Identical rerun of calculation revision is idempotent and reuses existing evaluation'
 );
 
+// R50-R51: Portal3-persisted ACTIVE M06 rows are materialized by canonical evaluation.
+$derivedDate = '2026-10-27';
+$sDerived = create_shift($conexion, $workerId, $stationId, $derivedDate, 'SCHEDULED', $derivedDate . ' 08:00:00', $derivedDate . ' 16:00:00');
+create_verified_level2($conexion, $physicalStationId, $derivedDate, true);
+$p1Derived = journeyTestPair($conexion, $pairingService, $sDerived);
+$cDerived = journeyTestCalculate($conexion, $calcService, (int)$p1Derived['pairing_id']);
+$derivedUuid = 'P3_DERIVED_' . bin2hex(random_bytes(6));
+$derivedStart = $derivedDate;
+$derivedEnd = $derivedDate;
+$derivedType = 'VACATION';
+$stmtDerivedMaster = $conexion->prepare("INSERT INTO op_rh_v2_incidencias_maestro
+    (uuid_incidencia, id_personal, id_estacion, tipo_incidencia, alcance_incidencia,
+     fecha_inicio_local, fecha_fin_local, estado_actual, revision_actual)
+    VALUES (?, ?, NULL, ?, 'WORKER', ?, ?, 'ACTIVE', 1)");
+$stmtDerivedMaster->bind_param('sisss', $derivedUuid, $workerId, $derivedType, $derivedStart, $derivedEnd);
+$stmtDerivedMaster->execute();
+$derivedMasterId = (int)$stmtDerivedMaster->insert_id;
+$stmtDerivedMaster->close();
+$stmtDerivedRevision = $conexion->prepare("INSERT INTO op_rh_v2_incidencias_revisiones
+    (id_incidencia_maestro, revision_numero, estado_revision, motivo,
+     creado_por_usuario_id, aprobado_por_usuario_id)
+    VALUES (?, 1, 'ACTIVE', 'Portal3 authorized synthetic fixture', 910, 911)");
+$stmtDerivedRevision->bind_param('i', $derivedMasterId);
+$stmtDerivedRevision->execute();
+$derivedRevisionId = (int)$stmtDerivedRevision->insert_id;
+$stmtDerivedRevision->close();
+$stmtAppBeforeDerived = $conexion->prepare("SELECT COUNT(*) AS total FROM op_rh_v2_incidencias_aplicaciones
+    WHERE id_jornada_programada = ? AND id_incidencia_revision = ?");
+$stmtAppBeforeDerived->bind_param('ii', $sDerived, $derivedRevisionId);
+$stmtAppBeforeDerived->execute();
+$appCountBeforeDerived = (int)$stmtAppBeforeDerived->get_result()->fetch_assoc()['total'];
+$stmtAppBeforeDerived->close();
+
+$eDerived = $adminService->evaluateCalculationRevision((int)$cDerived['id']);
+$stmtAppReadback = $conexion->prepare("SELECT id, id_incidencia_revision, id_jornada_programada,
+        fecha_jornada_local, estado_aplicacion
+    FROM op_rh_v2_incidencias_aplicaciones
+    WHERE id_jornada_programada = ? AND id_incidencia_revision = ?
+    LIMIT 1");
+$stmtAppReadback->bind_param('ii', $sDerived, $derivedRevisionId);
+$stmtAppReadback->execute();
+$derivedApplication = $stmtAppReadback->get_result()->fetch_assoc();
+$stmtAppReadback->close();
+$eDerivedRepeat = $adminService->evaluateCalculationRevision((int)$cDerived['id']);
+$stmtAppCount = $conexion->prepare("SELECT COUNT(*) AS total FROM op_rh_v2_incidencias_aplicaciones
+    WHERE id_jornada_programada = ? AND id_incidencia_revision = ?");
+$stmtAppCount->bind_param('ii', $sDerived, $derivedRevisionId);
+$stmtAppCount->execute();
+$derivedApplicationCount = (int)$stmtAppCount->get_result()->fetch_assoc()['total'];
+$stmtAppCount->close();
+$assert_test(
+    $appCountBeforeDerived === 0 && $derivedApplication !== null
+    && (int)$derivedApplication['id_incidencia_revision'] === $derivedRevisionId
+    && (int)$derivedApplication['id_jornada_programada'] === $sDerived
+    && (string)$derivedApplication['fecha_jornada_local'] === $derivedDate
+    && (string)$derivedApplication['estado_aplicacion'] === 'APPLIED'
+    && $eDerived['estado_evaluacion'] === 'VACATION_APPLIED'
+    && $eDerivedRepeat['is_existing'] === true
+    && (int)$eDerivedRepeat['id_evaluacion'] === (int)$eDerived['id_evaluacion']
+    && $derivedApplicationCount === 1
+    && (int)$eDerived['incidencias_aplicaciones_ids'][0] === (int)$derivedApplication['id'],
+    'R50',
+    'Canonical evaluation materializes a Portal3-authorized ACTIVE incidence once, links the exact shift/revision, and reuses it idempotently'
+);
+
+// Portal3 revokes through a new current revision; API must retain the old application and stop consuming it.
+$stmtRevokeRevision = $conexion->prepare("INSERT INTO op_rh_v2_incidencias_revisiones
+    (id_incidencia_maestro, revision_numero, estado_revision, motivo,
+     creado_por_usuario_id, aprobado_por_usuario_id)
+    VALUES (?, 2, 'CANCELLED', 'Portal3 synthetic revocation', 910, 911)");
+$stmtRevokeRevision->bind_param('i', $derivedMasterId);
+$stmtRevokeRevision->execute();
+$stmtRevokeRevision->close();
+$stmtRevokeMaster = $conexion->prepare("UPDATE op_rh_v2_incidencias_maestro
+    SET estado_actual = 'CANCELLED', revision_actual = 2 WHERE id = ?");
+$stmtRevokeMaster->bind_param('i', $derivedMasterId);
+$stmtRevokeMaster->execute();
+$stmtRevokeMaster->close();
+$eDerivedRevoked = $adminService->evaluateCalculationRevision((int)$cDerived['id'], ['enforce_p3g_human_falta_gate' => true]);
+$stmtRevokedReadback = $conexion->prepare("SELECT COUNT(*) AS total, MIN(id) AS first_id
+    FROM op_rh_v2_incidencias_aplicaciones
+    WHERE id_jornada_programada = ? AND id_incidencia_revision = ?");
+$stmtRevokedReadback->bind_param('ii', $sDerived, $derivedRevisionId);
+$stmtRevokedReadback->execute();
+$revokedApplication = $stmtRevokedReadback->get_result()->fetch_assoc();
+$stmtRevokedReadback->close();
+$assert_test(
+    (int)$revokedApplication['total'] === 1
+    && (int)$revokedApplication['first_id'] === (int)$derivedApplication['id']
+    && empty($eDerivedRevoked['incidencias_aplicaciones_ids'])
+    && $eDerivedRevoked['estado_evaluacion'] !== 'FALTA'
+    && (int)$eDerivedRevoked['revision_numero'] === 2,
+    'R51',
+    'Revocation excludes the former revision from new evaluation while preserving its application row and preventing automatic FALTA'
+);
+
 // R10: VACATION without punches applies VACATION_APPLIED
 $s2 = create_shift($conexion, $workerId, $stationId, '2026-10-21', 'SCHEDULED', '2026-10-21 08:00:00', '2026-10-21 16:00:00');
-$p1Rev2 = $pairingService->pairScheduledShift($s2);
-$c2Res  = $calcService->calculatePairingRevision((int)$p1Rev2['pairing_id']);
+$p1Rev2 = journeyTestPair($conexion, $pairingService, $s2);
+$c2Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev2['pairing_id']);
 
 $incVac = $adminService->createIncidenceMaster([
     'uuid_incidencia' => 'VAC_' . uniqid(),
@@ -174,7 +321,8 @@ $incVac = $adminService->createIncidenceMaster([
     'alcance_incidencia' => 'WORKER',
     'fecha_inicio_local' => '2026-10-21',
     'fecha_fin_local' => '2026-10-21',
-    'motivo' => 'Vacaciones familiares'
+    'motivo' => 'Vacaciones familiares',
+    'aprobado_por_usuario_id' => 999
 ]);
 
 $e2Res = $adminService->evaluateCalculationRevision((int)$c2Res['id']);
@@ -188,11 +336,12 @@ $assert_test(
 
 // R11: VACATION + Physical punches produces CONTRADICTION_DETECTED
 $s3 = create_shift($conexion, $workerId, $stationId, '2026-10-22', 'SCHEDULED', '2026-10-22 08:00:00', '2026-10-22 16:00:00');
-create_punch($conexion, $workerId, $stationId, '2026-10-22 08:00:00');
-create_punch($conexion, $workerId, $stationId, '2026-10-22 16:00:00');
+create_punch($conexion, $workerId, $physicalStationId, '2026-10-22 08:00:00');
+create_punch($conexion, $workerId, $physicalStationId, '2026-10-22 16:00:00');
+create_verified_level2($conexion, $physicalStationId, '2026-10-22');
 
-$p1Rev3 = $pairingService->pairScheduledShift($s3);
-$c3Res  = $calcService->calculatePairingRevision((int)$p1Rev3['pairing_id']);
+$p1Rev3 = journeyTestPair($conexion, $pairingService, $s3);
+$c3Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev3['pairing_id']);
 
 $adminService->createIncidenceMaster([
     'uuid_incidencia' => 'VAC_WORK_' . uniqid(),
@@ -202,7 +351,8 @@ $adminService->createIncidenceMaster([
     'alcance_incidencia' => 'WORKER',
     'fecha_inicio_local' => '2026-10-22',
     'fecha_fin_local' => '2026-10-22',
-    'motivo' => 'Vacaciones solapadas con trabajo'
+    'motivo' => 'Vacaciones solapadas con trabajo',
+    'aprobado_por_usuario_id' => 999
 ]);
 
 $e3Res = $adminService->evaluateCalculationRevision((int)$c3Res['id']);
@@ -215,8 +365,8 @@ $assert_test(
 
 // R17, R18: Overlapping Incidences produces OVERLAP_CONFLICT
 $s4 = create_shift($conexion, $workerId, $stationId, '2026-10-23', 'SCHEDULED', '2026-10-23 08:00:00', '2026-10-23 16:00:00');
-$p1Rev4 = $pairingService->pairScheduledShift($s4);
-$c4Res  = $calcService->calculatePairingRevision((int)$p1Rev4['pairing_id']);
+$p1Rev4 = journeyTestPair($conexion, $pairingService, $s4);
+$c4Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev4['pairing_id']);
 
 $adminService->createIncidenceMaster([
     'uuid_incidencia' => 'OVERLAP_1_' . uniqid(),
@@ -225,7 +375,8 @@ $adminService->createIncidenceMaster([
     'tipo_incidencia' => 'VACATION',
     'alcance_incidencia' => 'WORKER',
     'fecha_inicio_local' => '2026-10-23',
-    'fecha_fin_local' => '2026-10-23'
+    'fecha_fin_local' => '2026-10-23',
+    'aprobado_por_usuario_id' => 999
 ]);
 
 $adminService->createIncidenceMaster([
@@ -235,7 +386,8 @@ $adminService->createIncidenceMaster([
     'tipo_incidencia' => 'DISABILITY',
     'alcance_incidencia' => 'WORKER',
     'fecha_inicio_local' => '2026-10-23',
-    'fecha_fin_local' => '2026-10-23'
+    'fecha_fin_local' => '2026-10-23',
+    'aprobado_por_usuario_id' => 999
 ]);
 
 $e4Res = $adminService->evaluateCalculationRevision((int)$c4Res['id']);
@@ -247,18 +399,20 @@ $assert_test(
     'Multiple overlapping incidences produce OVERLAP_CONFLICT and link both incidence application IDs'
 );
 
-// R19: FALTA emitted only under strict prerequisites
+// R19: Absence alone remains pending; final FALTA requires the explicit human gate.
 $s5 = create_shift($conexion, $workerId, $stationId, '2026-10-24', 'SCHEDULED', '2026-10-24 08:00:00', '2026-10-24 16:00:00');
-$p1Rev5 = $pairingService->pairScheduledShift($s5);
-$c5Res  = $calcService->calculatePairingRevision((int)$p1Rev5['pairing_id']);
-$e5Res  = $adminService->evaluateCalculationRevision((int)$c5Res['id']);
+create_verified_level2($conexion, $physicalStationId, '2026-10-24', true);
+$p1Rev5 = journeyTestPair($conexion, $pairingService, $s5);
+$c5Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev5['pairing_id']);
+$e5Res  = $adminService->evaluateCalculationRevision((int)$c5Res['id'], ['enforce_p3g_human_falta_gate' => true]);
 
 $assert_test(
-    $e5Res['estado_evaluacion'] === 'FALTA' &&
+    $e5Res['estado_evaluacion'] === 'REVIEW_REQUIRED' &&
+    $e5Res['estado_revision_humana'] === 'PENDING_REVIEW' &&
     empty($e5Res['incidencias_aplicaciones_ids']) &&
     empty($e5Res['ajustes_ids']),
     'R19',
-    'Zero punches + VERIFIED Level2 + SCHEDULED shift produces FALTA with empty link sets []'
+    'Zero punches + VERIFIED Level2 remains REVIEW_REQUIRED / PENDING_REVIEW until explicit human FALTA authorization'
 );
 
 // R21, R22: FALTA prevented by AdministrativeAdjustment
@@ -269,7 +423,7 @@ $adjRes = $adminService->createAdjustmentRevision([
     'motivo_ajuste' => 'Falta justificada verbalmente por supervisor'
 ]);
 
-$c5ResNew = $calcService->calculatePairingRevision((int)$p1Rev5['pairing_id']);
+$c5ResNew = journeyTestCalculate($conexion, $calcService, (int)$p1Rev5['pairing_id']);
 $e5ResNew = $adminService->evaluateCalculationRevision((int)$c5ResNew['id']);
 
 $assert_test(
@@ -283,8 +437,8 @@ $assert_test(
 
 // R27, R28: DAY_OFF and UNSCHEDULED never produce FALTA
 $sOff = create_shift($conexion, $workerId, $stationId, '2026-10-25', 'DAY_OFF');
-$p1RevOff = $pairingService->pairScheduledShift($sOff);
-$cOffRes  = $calcService->calculatePairingRevision((int)$p1RevOff['pairing_id']);
+$p1RevOff = journeyTestPair($conexion, $pairingService, $sOff);
+$cOffRes  = journeyTestCalculate($conexion, $calcService, (int)$p1RevOff['pairing_id']);
 $eOffRes  = $adminService->evaluateCalculationRevision((int)$cOffRes['id']);
 
 $assert_test(
@@ -295,8 +449,8 @@ $assert_test(
 
 // R31, R32: Retroactive incidence leaves historical E1 as [] and creates E2 linked to application
 $s6 = create_shift($conexion, $workerId, $stationId, '2026-10-26', 'SCHEDULED', '2026-10-26 08:00:00', '2026-10-26 16:00:00');
-$p1Rev6 = $pairingService->pairScheduledShift($s6);
-$c6Res  = $calcService->calculatePairingRevision((int)$p1Rev6['pairing_id']);
+$p1Rev6 = journeyTestPair($conexion, $pairingService, $s6);
+$c6Res  = journeyTestCalculate($conexion, $calcService, (int)$p1Rev6['pairing_id']);
 $e6Original = $adminService->evaluateCalculationRevision((int)$c6Res['id']);
 
 $adminService->createIncidenceMaster([
@@ -306,7 +460,8 @@ $adminService->createIncidenceMaster([
     'tipo_incidencia' => 'PERMISSION',
     'alcance_incidencia' => 'WORKER',
     'fecha_inicio_local' => '2026-10-26',
-    'fecha_fin_local' => '2026-10-26'
+    'fecha_fin_local' => '2026-10-26',
+    'aprobado_por_usuario_id' => 999
 ]);
 
 $e6New = $adminService->evaluateCalculationRevision((int)$c6Res['id']);

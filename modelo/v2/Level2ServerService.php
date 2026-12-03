@@ -4,6 +4,118 @@ include_once __DIR__ . "/Portal3JwtAuthHelper.php";
 
 class Level2ServerService {
 
+    /**
+     * Reconcile the immutable source timestamp with its stored UTC projection for
+     * governed punches belonging to generations relevant to this window. Server
+     * receipt time is deliberately not used as a substitute for occurrence time.
+     */
+    private function sourceTimestampWindowEvidence($conexion, array $generations, string $fromUtc, string $toUtc): array {
+        $utc = new DateTimeZone('UTC');
+        $fromTs = (new DateTimeImmutable($fromUtc, $utc))->getTimestamp();
+        $toTs = (new DateTimeImmutable($toUtc, $utc))->getTimestamp();
+        $records = [];
+        $status = 'VERIFIED';
+        $issueCount = 0;
+        $evaluatedEventCount = 0;
+
+        foreach ($generations as $generation) {
+            $deviceId = (int)($generation['id_dispositivo'] ?? 0);
+            $generationId = (string)($generation['device_generation'] ?? '');
+            if ($deviceId < 1 || $generationId === '') continue;
+
+            $stmt = $conexion->prepare('SELECT m.event_uuid, m.source_timestamp_raw, m.effective_timezone, m.ocurrido_at_utc
+                FROM op_rh_v2_marcaciones_nivel2_metadata l2
+                JOIN op_rh_v2_marcaciones_crudas m ON m.id = l2.id_raw_punch
+                WHERE l2.id_dispositivo = ? AND l2.device_generation = ? AND l2.es_governado_nivel2 = 1
+                ORDER BY m.id ASC');
+            if (!$stmt) throw new RuntimeException('LEVEL2_SOURCE_TIMESTAMP_QUERY_FAILED');
+            $stmt->bind_param('is', $deviceId, $generationId);
+            if (!$stmt->execute()) {
+                $stmt->close();
+                throw new RuntimeException('LEVEL2_SOURCE_TIMESTAMP_QUERY_FAILED');
+            }
+            $result = $stmt->get_result();
+            if (!$result) {
+                $stmt->close();
+                throw new RuntimeException('LEVEL2_SOURCE_TIMESTAMP_QUERY_FAILED');
+            }
+
+            while ($row = $result->fetch_assoc()) {
+                $sourceUtc = null;
+                try {
+                    $effectiveTimezone = trim((string)($row['effective_timezone'] ?? ''));
+                    if ($effectiveTimezone === '') throw new RuntimeException('LEVEL2_SOURCE_TIMEZONE_UNKNOWN');
+                    $sourceDate = new DateTimeImmutable((string)$row['source_timestamp_raw'], new DateTimeZone($effectiveTimezone));
+                    $sourceUtc = $sourceDate->setTimezone($utc)->format('Y-m-d H:i:s');
+                } catch (Throwable $exception) {
+                    // An unparseable governed timestamp cannot be assigned to any
+                    // business window, so it must never support VERIFIED absence.
+                    $status = 'UNKNOWN';
+                    $issueCount++;
+                    $evaluatedEventCount++;
+                    $records[] = [
+                        'event_uuid' => (string)$row['event_uuid'],
+                        'source_timestamp_utc' => null,
+                        'occurred_at_utc' => $row['ocurrido_at_utc'],
+                        'result' => 'SOURCE_TIME_UNRESOLVED'
+                    ];
+                    continue;
+                }
+
+                $occurredUtc = $row['ocurrido_at_utc'] === null ? null : (string)$row['ocurrido_at_utc'];
+                $sourceTs = strtotime($sourceUtc . ' UTC');
+                $occurredTs = $occurredUtc === null ? false : strtotime($occurredUtc . ' UTC');
+                $sourceInWindow = $sourceTs !== false && $sourceTs >= $fromTs && $sourceTs <= $toTs;
+                $occurredInWindow = $occurredTs !== false && $occurredTs >= $fromTs && $occurredTs <= $toTs;
+
+                if ($occurredUtc === null || $occurredTs === false) {
+                    if ($sourceInWindow) {
+                        if ($status !== 'UNKNOWN') $status = 'UNKNOWN';
+                        $issueCount++;
+                        $evaluatedEventCount++;
+                        $records[] = [
+                            'event_uuid' => (string)$row['event_uuid'],
+                            'source_timestamp_utc' => $sourceUtc,
+                            'occurred_at_utc' => $occurredUtc,
+                            'result' => 'OCCURRENCE_PROJECTION_MISSING'
+                        ];
+                    }
+                    continue;
+                }
+
+                if ($sourceUtc !== $occurredUtc && ($sourceInWindow || $occurredInWindow)) {
+                    if ($status === 'VERIFIED') $status = 'DEGRADED';
+                    $issueCount++;
+                    $evaluatedEventCount++;
+                    $records[] = [
+                        'event_uuid' => (string)$row['event_uuid'],
+                        'source_timestamp_utc' => $sourceUtc,
+                        'occurred_at_utc' => $occurredUtc,
+                        'result' => 'SOURCE_OCCURRENCE_MISMATCH'
+                    ];
+                } elseif ($sourceInWindow || $occurredInWindow) {
+                    $evaluatedEventCount++;
+                    $records[] = [
+                        'event_uuid' => (string)$row['event_uuid'],
+                        'source_timestamp_utc' => $sourceUtc,
+                        'occurred_at_utc' => $occurredUtc,
+                        'result' => 'MATCH'
+                    ];
+                }
+            }
+            $stmt->close();
+        }
+
+        usort($records, static fn(array $a, array $b): int => strcmp($a['event_uuid'], $b['event_uuid']));
+        $canonical = json_encode($records, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return [
+            'status' => $status,
+            'checked_event_count' => $evaluatedEventCount,
+            'issue_count' => $issueCount,
+            'evidence_digest' => hash('sha256', $canonical)
+        ];
+    }
+
     // 1. Registro y Consulta de Generaciones de Dispositivo
     public function registrarGeneracion($conexion, int $idDispositivo, string $deviceUuid, string $deviceGeneration): array {
         $idDispositivo = (int)$idDispositivo;
@@ -782,6 +894,48 @@ class Level2ServerService {
             ];
         }
 
+        $policySnapshot = [
+            'max_heartbeat_gap_seconds' => (int)$policy['max_heartbeat_gap_seconds'],
+            'max_clock_drift_seconds' => (int)$policy['max_clock_drift_seconds'],
+            'require_telemetry_continuity' => (int)$policy['require_telemetry_continuity']
+        ];
+
+        // A policy reference is an immutable version identity. Once the service
+        // has recorded its parameters in evidence, changing any parameter under
+        // the same reference is rejected; operators must select a new reference.
+        $stmtPolicyHistory = $conexion->prepare("SELECT 1
+            FROM op_rh_v2_level2_window_evaluations
+            WHERE coverage_policy_ref = ?
+              AND JSON_VALID(canonical_evidence_json) = 1
+              AND JSON_EXTRACT(canonical_evidence_json, '$.coverage_policy_parameters.max_heartbeat_gap_seconds') IS NOT NULL
+              AND (
+                JSON_UNQUOTE(JSON_EXTRACT(canonical_evidence_json, '$.coverage_policy_parameters.max_heartbeat_gap_seconds')) <> ?
+                OR JSON_UNQUOTE(JSON_EXTRACT(canonical_evidence_json, '$.coverage_policy_parameters.max_clock_drift_seconds')) <> ?
+                OR JSON_UNQUOTE(JSON_EXTRACT(canonical_evidence_json, '$.coverage_policy_parameters.require_telemetry_continuity')) <> ?
+              )
+            LIMIT 1");
+        if (!$stmtPolicyHistory) throw new RuntimeException('LEVEL2_POLICY_HISTORY_QUERY_FAILED');
+        $heartbeatSnapshot = (string)$policySnapshot['max_heartbeat_gap_seconds'];
+        $driftSnapshot = (string)$policySnapshot['max_clock_drift_seconds'];
+        $continuitySnapshot = (string)$policySnapshot['require_telemetry_continuity'];
+        $stmtPolicyHistory->bind_param('ssss', $coveragePolicyRef, $heartbeatSnapshot, $driftSnapshot, $continuitySnapshot);
+        if (!$stmtPolicyHistory->execute()) {
+            $stmtPolicyHistory->close();
+            throw new RuntimeException('LEVEL2_POLICY_HISTORY_QUERY_FAILED');
+        }
+        $policyHistoryConflict = $stmtPolicyHistory->get_result()->fetch_assoc() !== null;
+        $stmtPolicyHistory->close();
+        if ($policyHistoryConflict) {
+            return [
+                'window_level2_status' => 'UNKNOWN',
+                'delivery_completeness' => 'UNKNOWN',
+                'operational_coverage' => 'UNKNOWN',
+                'time_window_attribution' => 'UNKNOWN',
+                'has_zero_governed_events' => false,
+                'reason' => 'POLICY_REF_PARAMETERS_CHANGED'
+            ];
+        }
+
         // B. Obtener dispositivos y generaciones relevantes para la estación e intervalo
         $relevantes = $this->obtenerGeneracionesYDispositivosRelevantes($conexion, $idEstacion, $fromUtc, $toUtc);
         $generaciones = $relevantes['generations'] ?? [];
@@ -891,6 +1045,17 @@ class Level2ServerService {
             }
         }
 
+        // The event time used for window membership is derived from the original
+        // source timestamp. Check that the immutable raw value still projects to
+        // the stored UTC occurrence; telemetry health alone cannot repair a
+        // contradictory or unresolvable event timestamp.
+        $sourceTimestampEvidence = $this->sourceTimestampWindowEvidence($conexion, $generaciones, $fromUtc, $toUtc);
+        if ($sourceTimestampEvidence['status'] === 'UNKNOWN') {
+            $timeWindowAttribution = 'UNKNOWN';
+        } elseif ($sourceTimestampEvidence['status'] === 'DEGRADED' && $timeWindowAttribution === 'VERIFIED') {
+            $timeWindowAttribution = 'DEGRADED';
+        }
+
         // A known registry/assignment gap or overlap is insufficient evidence
         // for a positive claim. Known negative evidence remains INCOMPLETE.
         if ($scopeIssues !== []) {
@@ -927,7 +1092,9 @@ class Level2ServerService {
             'window_from_utc' => $fromUtc,
             'window_to_utc' => $toUtc,
             'coverage_policy_ref' => $coveragePolicyRef,
+            'coverage_policy_parameters' => $policySnapshot,
             'relevant_device_generations' => $relevantes,
+            'source_timestamp_attribution' => $sourceTimestampEvidence,
             'delivery_completeness' => $deliveryCompleteness,
             'operational_coverage' => $operationalCoverage,
             'time_window_attribution' => $timeWindowAttribution,
@@ -937,7 +1104,7 @@ class Level2ServerService {
             'evaluated_at_utc' => $evaluatedAtUtc
         ];
 
-        $canonicalEvidenceJson = json_encode($evidenceData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $canonicalEvidenceJson = json_encode($evidenceData, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $manifestDigest = hash('sha256', $canonicalEvidenceJson);
 
         $relevantesJson = json_encode($relevantes, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);

@@ -13,8 +13,10 @@ bash "$testroot/work/scripts/build_api_release_artifact.sh" "$testroot/release.t
 tar -xzf "$testroot/release.tar.gz" -C "$testroot/extracted"
 git -C "$root" show HEAD:modelo/v2/journey/JourneyEvaluationV2Controller.php > "$testroot/expected-controller"
 git -C "$root" show HEAD:index.php > "$testroot/expected-index"
+git -C "$root" show HEAD:scripts/ChecadorE2EIsolation.php > "$testroot/expected-e2e-isolation"
 cmp "$testroot/expected-controller" "$testroot/extracted/modelo/v2/journey/JourneyEvaluationV2Controller.php"
 cmp "$testroot/expected-index" "$testroot/extracted/index.php"
+cmp "$testroot/expected-e2e-isolation" "$testroot/extracted/scripts/ChecadorE2EIsolation.php"
 test ! -e "$testroot/extracted/modelo/untracked-local.php"
 test ! -e "$testroot/extracted/tests"
 (cd "$testroot/extracted" && sha256sum -c SHA256SUMS >/dev/null)

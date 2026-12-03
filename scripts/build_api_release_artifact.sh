@@ -23,7 +23,7 @@ trap 'rm -rf "$STAGE"' EXIT
 # Never read runtime files from the index or working tree: staged, modified and
 # untracked files cannot enter a release bearing the HEAD commit identifier.
 git -C "$ROOT" archive --format=tar "$HEAD_SHA" -- index.php .htaccess modelo \
-    scripts/JourneyBatchProcessor.php scripts/JourneyEnvironmentProfile.php \
+    scripts/JourneyBatchProcessor.php scripts/JourneyEnvironmentProfile.php scripts/ChecadorE2EIsolation.php \
     scripts/journey_batch_runtime.php scripts/journey_processor.php | tar -xf - -C "$STAGE"
 
 # Refuse symlinks and sensitive local material in the staged runtime tree.
@@ -53,6 +53,7 @@ printf '%s\n' "$LIST" | grep -q '^\./index.php$'
 printf '%s\n' "$LIST" | grep -q '^\./modelo/'
 printf '%s\n' "$LIST" | grep -q '^\./scripts/journey_processor.php$'
 printf '%s\n' "$LIST" | grep -q '^\./scripts/journey_batch_runtime.php$'
+printf '%s\n' "$LIST" | grep -q '^\./scripts/ChecadorE2EIsolation.php$'
 
 tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
     -C "$STAGE" -cf - . | gzip -n > "$OUTPUT"
