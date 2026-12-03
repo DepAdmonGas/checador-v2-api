@@ -6,6 +6,7 @@ require_once __DIR__ . '/../BD.php';
 require_once __DIR__ . '/Portal3JwtAuthHelper.php';
 require_once __DIR__ . '/shift/WorkplaceTimezoneAuthorityService.php';
 require_once __DIR__ . '/AttendancePolicyAuthorizationService.php';
+require_once __DIR__ . '/journey/JourneyPairingService.php';
 
 /** M11 versioned attendance-policy read and append-only development writer. */
 final class AttendancePolicyV2Controller
@@ -152,7 +153,9 @@ final class AttendancePolicyV2Controller
                 if ($effectiveDate <= $todayLocal) throw new DomainException('POLICY_MUST_BE_PROSPECTIVE');
 
                 $latestStmt = $connection->prepare(
-                    'SELECT policy_version, effective_from_local_date, possible_absence_threshold_minutes FROM op_rh_v2_attendance_policy_versions '
+                    'SELECT id, policy_version, effective_from_local_date, possible_absence_threshold_minutes, '
+                    . 'early_entry_allowed_minutes, duplicate_punch_window_minutes, exit_priority_window_minutes '
+                    . 'FROM op_rh_v2_attendance_policy_versions '
                     . 'WHERE workplace_id = ? ORDER BY policy_version DESC LIMIT 1 FOR UPDATE'
                 );
                 if (!$latestStmt) throw new RuntimeException('POLICY_READ_UNAVAILABLE');
@@ -161,6 +164,17 @@ final class AttendancePolicyV2Controller
                 $latest = $latestStmt->get_result()->fetch_assoc();
                 if ($latest !== null && $effectiveDate <= (string) $latest['effective_from_local_date']) {
                     throw new DomainException('POLICY_VERSION_DATE_CONFLICT');
+                }
+                try {
+                    $j1Policy = $latest === null ? null : JourneyPairingService::selectV11Policy($latest);
+                } catch (InvalidArgumentException $exception) {
+                    if ($exception->getMessage() === 'J1_POLICY_SCHEMA_UNAVAILABLE') {
+                        throw new DomainException('J1_POLICY_SCHEMA_UNAVAILABLE');
+                    }
+                    throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
+                }
+                if ($j1Policy === null) {
+                    throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
                 }
                 $policyVersion = $latest === null ? 1 : ((int) $latest['policy_version'] + 1);
                 if ($policyVersion < 1) throw new RuntimeException('POLICY_VERSION_OVERFLOW');
@@ -175,12 +189,17 @@ final class AttendancePolicyV2Controller
                 $insert = $connection->prepare(
                     'INSERT INTO op_rh_v2_attendance_policy_versions '
                     . '(workplace_id, policy_version, effective_from_local_date, timezone_id, '
-                    . 'retardo_tolerance_minutes, incidence_deadline_days, possible_absence_threshold_minutes, actor_portal_user_id, source, idempotency_key) '
-                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
+                    . 'retardo_tolerance_minutes, incidence_deadline_days, possible_absence_threshold_minutes, '
+                    . 'early_entry_allowed_minutes, duplicate_punch_window_minutes, exit_priority_window_minutes, '
+                    . 'actor_portal_user_id, source, idempotency_key) '
+                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
                 );
                 if (!$insert) throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
                 $actorId = (int) $auth['user_id'];
-                $insert->bind_param('iissiiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $thresholdToPersist, $actorId, $idempotencyKey);
+                $earlyEntry = $j1Policy['early_entry_minutes'];
+                $duplicateWindow = $j1Policy['repeat_minutes'];
+                $exitPriority = $j1Policy['exit_priority_minutes'];
+                $insert->bind_param('iissiiiiiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $thresholdToPersist, $earlyEntry, $duplicateWindow, $exitPriority, $actorId, $idempotencyKey);
                 if (!$insert->execute()) {
                     if ((int) $insert->errno === 1062) throw new DomainException('POLICY_VERSION_DATE_CONFLICT');
                     throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
@@ -197,6 +216,9 @@ final class AttendancePolicyV2Controller
                     || (int) $created['retardo_tolerance_minutes'] !== $tolerance
                     || (int) $created['incidence_deadline_days'] !== $deadlineDays
                     || (($created['possible_absence_threshold_minutes'] === null ? null : (int) $created['possible_absence_threshold_minutes']) !== $thresholdToPersist)
+                    || (int) $created['early_entry_allowed_minutes'] !== $earlyEntry
+                    || (int) $created['duplicate_punch_window_minutes'] !== $duplicateWindow
+                    || (int) $created['exit_priority_window_minutes'] !== $exitPriority
                     || (int) $created['actor_portal_user_id'] !== $actorId
                     || (string) $created['idempotency_key'] !== $idempotencyKey) {
                     throw new RuntimeException('POLICY_READBACK_MISMATCH');
@@ -206,7 +228,7 @@ final class AttendancePolicyV2Controller
             } catch (DomainException $exception) {
                 $connection->rollback();
                 $status = $exception->getMessage() === 'IDEMPOTENCY_CONFLICT' ? 409
-                    : (in_array($exception->getMessage(), ['POLICY_MUST_BE_PROSPECTIVE', 'POLICY_VERSION_DATE_CONFLICT', 'POLICY_THRESHOLD_INCOMPATIBLE'], true) ? 422
+                    : (in_array($exception->getMessage(), ['POLICY_MUST_BE_PROSPECTIVE', 'POLICY_VERSION_DATE_CONFLICT', 'POLICY_THRESHOLD_INCOMPATIBLE', 'J1_POLICY_PARAMETERS_UNAVAILABLE'], true) ? 422
                         : ($exception->getMessage() === 'WORKPLACE_NOT_FOUND' ? 404 : 503));
                 $this->sendError($exception->getMessage(), $this->domainMessage($exception->getMessage()), $status);
             } catch (Throwable) {
@@ -278,6 +300,9 @@ final class AttendancePolicyV2Controller
             'retardo_tolerance_minutes' => (int) $row['retardo_tolerance_minutes'],
             'incidence_deadline_days' => (int) $row['incidence_deadline_days'],
             'possible_absence_threshold_minutes' => $row['possible_absence_threshold_minutes'] === null ? null : (int) $row['possible_absence_threshold_minutes'],
+            'early_entry_allowed_minutes' => !isset($row['early_entry_allowed_minutes']) ? null : (int) $row['early_entry_allowed_minutes'],
+            'duplicate_punch_window_minutes' => !isset($row['duplicate_punch_window_minutes']) ? null : (int) $row['duplicate_punch_window_minutes'],
+            'exit_priority_window_minutes' => !isset($row['exit_priority_window_minutes']) ? null : (int) $row['exit_priority_window_minutes'],
             'actor_portal_user_id' => (int) $row['actor_portal_user_id'],
             'source' => (string) $row['source'],
             'created_at_utc' => (string) $row['created_at_utc'],
@@ -325,6 +350,8 @@ final class AttendancePolicyV2Controller
             'POLICY_MUST_BE_PROSPECTIVE' => 'La vigencia debe iniciar después de la fecha local actual.',
             'POLICY_VERSION_DATE_CONFLICT' => 'La vigencia debe ser posterior a la última versión programada.',
             'POLICY_THRESHOLD_INCOMPATIBLE' => 'El umbral heredado debe superar la tolerancia de la nueva versión; envíe un umbral compatible explícitamente.',
+            'J1_POLICY_PARAMETERS_UNAVAILABLE' => 'La estación no tiene una versión operativa J1 V1.1 válida que pueda conservarse; no se creó una nueva versión.',
+            'J1_POLICY_SCHEMA_UNAVAILABLE' => 'No está disponible el esquema de parámetros J1 V1.1 requerido.',
             'WORKPLACE_NOT_FOUND' => 'La localidad canónica no existe.',
             'WORKPLACE_TIMEZONE_UNRESOLVED' => 'No se pudo confirmar la zona horaria local.',
             default => 'No se pudo guardar la política.',

@@ -12,7 +12,7 @@ $station=filter_var($stationArg,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]
 $device=filter_var($deviceArg,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
 $physical=filter_var($physicalArg,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
 if (!$worker||!$station||!$device||!$physical||!preg_match('/\A\d{4}-\d{2}-\d{2}\z/D',$date)
-    || !in_array($mode,['run','ingest-and-run'],true)) throw new RuntimeException('TEMPORAL_CLOCK_ARGUMENTS_INVALID');
+    || !in_array($mode,['run','ingest-and-run','preview'],true)) throw new RuntimeException('TEMPORAL_CLOCK_ARGUMENTS_INVALID');
 $db=new mysqli('localhost','root','','checador_batch_isolated_v1',0,$socket);
 TestMariaDbIsolationGuard::assertConnection($db,$socket);
 $db->query("SET SESSION time_zone='+00:00'"); date_default_timezone_set('UTC');
@@ -41,6 +41,12 @@ require_once __DIR__.'/../modelo/v2/shift/WorkplaceTimezoneAuthorityService.php'
 require_once __DIR__.'/../scripts/JourneyBatchProcessor.php';
 require_once __DIR__.'/../scripts/journey_batch_runtime.php';
 $context=['principal_type'=>'SERVICE','service_id'=>'journey-local','system_uid'=>posix_geteuid(),'stations'=>[$station]];
+if ($mode==='preview') {
+    $preview=journeyProcessorDryRun($db,$worker,$station,$date,$context);
+    echo json_encode(['preview'=>$preview],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES).PHP_EOL;
+    $db->close();
+    exit(0);
+}
 $result=journeyBatchProcessScope($db,['worker'=>$worker,'station'=>$station,'date'=>$date],true,$context,$date);
 echo json_encode(['batch'=>$result,'ingest'=>$ingest??null,'punch_id'=>$punchId??0],JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES).PHP_EOL;
 $db->close();

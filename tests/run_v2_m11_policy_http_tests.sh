@@ -2,13 +2,14 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 
-for command_name in php mariadb-install-db mariadbd mariadb mariadb-admin python3; do
+for command_name in php mariadb-install-db mariadbd mariadb mariadb-admin python3 gcc; do
   command -v "$command_name" >/dev/null 2>&1 || { echo "BLOCKED: missing required command $command_name"; exit 2; }
 done
 
 TROOT="$(mktemp -d /tmp/checador-batch-validation-XXXXXXXX)"
 chmod 700 "$TROOT"
 mkdir -m 700 "$TROOT/data" "$TROOT/tmp"
+gcc -shared -fPIC -O2 -o "$TROOT/checador_m11_test_clock.so" tests/fixtures/checador_m11_test_clock.c -ldl
 DB_PID=''
 HTTP_PID=''
 cleanup() {
@@ -75,6 +76,9 @@ HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0))
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
 export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV=dev CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT"
+export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
+export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1
+export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
 php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT" -t "$PWD" "$PWD/index.php" >"$TROOT/http.log" 2>&1 &
 HTTP_PID=$!
 for _ in {1..100}; do
