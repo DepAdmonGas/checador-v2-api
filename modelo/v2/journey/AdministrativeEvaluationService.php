@@ -238,6 +238,11 @@ class AdministrativeEvaluationService {
         $horaInUtc    = $params['hora_interpretada_entrada_utc'] ?? null;
         $horaOutUtc   = $params['hora_interpretada_salida_utc'] ?? null;
         $motivo       = (string)($params['motivo_ajuste'] ?? '');
+        $requireExplicitActor = !empty($params['require_explicit_actor_context']);
+        if ($requireExplicitActor && (!isset($params['creado_por_usuario_id'], $params['aprobado_por_usuario_id'])
+            || (int)$params['creado_por_usuario_id'] <= 0 || (int)$params['aprobado_por_usuario_id'] <= 0)) {
+            throw new InvalidArgumentException('Authenticated actor context is required for this adjustment.');
+        }
         $creadoPor    = (int)($params['creado_por_usuario_id'] ?? 1);
         $aprobadoPor  = (int)($params['aprobado_por_usuario_id'] ?? 1);
         $priorId      = isset($params['id_ajuste_anterior']) ? (int)$params['id_ajuste_anterior'] : null;
@@ -247,7 +252,8 @@ class AdministrativeEvaluationService {
             throw new InvalidArgumentException("Missing required parameter for administrative adjustment creation.");
         }
 
-        $this->db->begin_transaction();
+        $ownsTransaction = empty($params['join_existing_transaction']) && !$this->transactionIsActive();
+        if ($ownsTransaction) $this->db->begin_transaction();
         try {
             $logUuid = null;
             $revNum = 1;
@@ -272,10 +278,13 @@ class AdministrativeEvaluationService {
                 $stmtSup->execute();
                 $stmtSup->close();
             } else {
-                $logUuid = 'LOG_AJUSTE_' . uniqid('', true);
+                $logUuid = (string)($params['uuid_ajuste_logico'] ?? ('LOG_AJUSTE_' . uniqid('', true)));
             }
 
-            $physUuid = 'AJUSTE_' . uniqid('', true);
+            $physUuid = (string)($params['uuid_ajuste'] ?? ('AJUSTE_' . uniqid('', true)));
+            if ($physUuid === '' || strlen($physUuid) > 64 || strlen((string)$logUuid) > 64) {
+                throw new InvalidArgumentException('Invalid administrative adjustment identifier.');
+            }
 
             $stmtIns = $this->db->prepare("INSERT INTO op_rh_v2_ajustes_administrativos 
                 (uuid_ajuste, uuid_ajuste_logico, revision_numero, estado_ajuste, id_ajuste_anterior, id_jornada_programada, id_calculo_jornada, tipo_ajuste, hora_interpretada_entrada_utc, hora_interpretada_salida_utc, motivo_ajuste, creado_por_usuario_id, aprobado_por_usuario_id) 
@@ -285,7 +294,7 @@ class AdministrativeEvaluationService {
             $adjId = (int)$stmtIns->insert_id;
             $stmtIns->close();
 
-            $this->db->commit();
+            if ($ownsTransaction) $this->db->commit();
             return [
                 'id' => $adjId,
                 'uuid_ajuste' => $physUuid,
@@ -295,9 +304,15 @@ class AdministrativeEvaluationService {
                 'id_ajuste_anterior' => $priorId
             ];
         } catch (Throwable $e) {
-            $this->db->rollback();
+            if ($ownsTransaction) $this->db->rollback();
             throw $e;
         }
+    }
+
+    private function transactionIsActive(): bool
+    {
+        return defined('MYSQLI_SERVER_STATUS_IN_TRANS')
+            && (($this->db->server_status & MYSQLI_SERVER_STATUS_IN_TRANS) !== 0);
     }
 
     /**
@@ -311,7 +326,8 @@ class AdministrativeEvaluationService {
             throw new InvalidArgumentException("calculationHeaderId must be a positive integer.");
         }
 
-        $this->db->begin_transaction();
+        $ownsTransaction = empty($options['join_existing_transaction']) && !$this->transactionIsActive();
+        if ($ownsTransaction) $this->db->begin_transaction();
         try {
             // 1. Fetch explicit P2 Calculation Header
             $stmtC = $this->db->prepare("SELECT 
@@ -432,7 +448,7 @@ class AdministrativeEvaluationService {
                 $stmtLatest->close();
                 if ($latestEval && ($latestEval['estado_evaluacion'] === 'FALTA'
                     || in_array($latestEval['estado_revision_humana'], ['REVIEWED_APPROVED','REVIEWED_REJECTED'], true))) {
-                    $this->db->commit();
+                    if ($ownsTransaction) $this->db->commit();
                     return ['id_evaluacion'=>(int)$latestEval['id'],'id_jornada_programada'=>$jornadaId,
                         'id_calculo_jornada'=>$calculationHeaderId,'estado_evaluacion'=>$latestEval['estado_evaluacion'],
                         'estado_revision_humana'=>$latestEval['estado_revision_humana'],'is_existing'=>true,
@@ -446,7 +462,7 @@ class AdministrativeEvaluationService {
                     $stmtLinks->bind_param('i',$latestId);$stmtLinks->execute();$currentAdj=array_map(static fn($r)=>(int)$r['id'],$stmtLinks->get_result()->fetch_all(MYSQLI_ASSOC));$stmtLinks->close();
                     sort($incAppIds,SORT_NUMERIC);sort($adjIds,SORT_NUMERIC);
                     if ($currentInc===$incAppIds && $currentAdj===$adjIds) {
-                        $this->db->commit();
+                        if ($ownsTransaction) $this->db->commit();
                         return ['id_evaluacion'=>$latestId,'id_jornada_programada'=>$jornadaId,'id_calculo_jornada'=>$calculationHeaderId,
                             'estado_evaluacion'=>$latestEval['estado_evaluacion'],'estado_revision_humana'=>$latestEval['estado_revision_humana'],
                             'is_existing'=>true,'administrative_context_current'=>true,
@@ -470,7 +486,7 @@ class AdministrativeEvaluationService {
             $stmtExist->close();
 
             if ($existing && (!$latestEval || (int)$existing['id'] === (int)$latestEval['id'])) {
-                $this->db->commit();
+                if ($ownsTransaction) $this->db->commit();
                 return [
                     'id_evaluacion' => (int)$existing['id'],
                     'id_jornada_programada' => $jornadaId,
@@ -497,7 +513,7 @@ class AdministrativeEvaluationService {
                 $existing = $stmtExist->get_result()->fetch_assoc();
                 $stmtExist->close();
                 if ($existing) {
-                    $this->db->commit();
+                    if ($ownsTransaction) $this->db->commit();
                     return ['id_evaluacion'=>(int)$existing['id'],'id_jornada_programada'=>$jornadaId,
                         'id_calculo_jornada'=>$calculationHeaderId,'revision_numero'=>(int)$existing['revision_numero'],
                         'estado_evaluacion'=>$existing['estado_evaluacion'],'estado_revision_humana'=>$existing['estado_revision_humana'],
@@ -600,7 +616,7 @@ class AdministrativeEvaluationService {
                 $stmtLinkAdj->close();
             }
 
-            $this->db->commit();
+            if ($ownsTransaction) $this->db->commit();
             return [
                 'id_evaluacion' => $evalId,
                 'id_jornada_programada' => $jornadaId,
@@ -614,7 +630,7 @@ class AdministrativeEvaluationService {
                 'ajustes_ids' => $adjIds
             ];
         } catch (Throwable $e) {
-            $this->db->rollback();
+            if ($ownsTransaction) $this->db->rollback();
             throw $e;
         }
     }

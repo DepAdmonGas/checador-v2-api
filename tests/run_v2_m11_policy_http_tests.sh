@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 
-for command_name in php mariadb-install-db mariadbd mariadb mariadb-admin python3 gcc; do
+for command_name in php mariadb-install-db mariadbd mariadb mariadb-admin python3 gcc curl; do
   command -v "$command_name" >/dev/null 2>&1 || { echo "BLOCKED: missing required command $command_name"; exit 2; }
 done
 
@@ -12,9 +12,11 @@ mkdir -m 700 "$TROOT/data" "$TROOT/tmp"
 gcc -shared -fPIC -O2 -o "$TROOT/checador_m11_test_clock.so" tests/fixtures/checador_m11_test_clock.c -ldl
 DB_PID=''
 HTTP_PID=''
+HTTP_PID_B=''
 cleanup() {
   local result=$?
   if [[ -n "$HTTP_PID" ]]; then kill "$HTTP_PID" 2>/dev/null || true; wait "$HTTP_PID" 2>/dev/null || true; fi
+  if [[ -n "$HTTP_PID_B" ]]; then kill "$HTTP_PID_B" 2>/dev/null || true; wait "$HTTP_PID_B" 2>/dev/null || true; fi
   if [[ -S "$TROOT/mysql.sock" ]]; then mariadb-admin --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" shutdown >/dev/null 2>&1 || true; fi
   if [[ -n "$DB_PID" ]]; then wait "$DB_PID" 2>/dev/null || true; fi
   if (( result != 0 )); then
@@ -76,9 +78,10 @@ done
 mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 -e 'ALTER TABLE tb_modulos_config ADD COLUMN departamentos_soportados TEXT NULL'
 
 HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+HTTP_PORT_B="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
-export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT"
+export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT" CHECADOR_TEST_HTTP_BASE_B="http://127.0.0.1:$HTTP_PORT_B"
 export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1
 export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
@@ -89,9 +92,16 @@ export CHECADOR_TEMPORARY_PIN_LOOKUP_HMAC_KEY_RING="$(php -r 'echo json_encode([
 export CHECADOR_TEMPORARY_PIN_ATTEMPT_HMAC_KEY_RING="$(php -r 'echo json_encode(["attempt-fixture"=>base64_encode(str_repeat("A",32))], JSON_THROW_ON_ERROR);')"
 php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT" -t "$PWD" "$PWD/index.php" >"$TROOT/http.log" 2>&1 &
 HTTP_PID=$!
+php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT_B" -t "$PWD" "$PWD/index.php" >"$TROOT/http-b.log" 2>&1 &
+HTTP_PID_B=$!
 for _ in {1..100}; do
   if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$HTTP_PID" 2>/dev/null; then echo 'BLOCKED: loopback API server did not start'; exit 2; fi
+  sleep .1
+done
+for _ in {1..100}; do
+  if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT_B),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
+  if ! kill -0 "$HTTP_PID_B" 2>/dev/null; then echo 'BLOCKED: second loopback API server did not start'; exit 2; fi
   sleep .1
 done
 php -d mysqli.default_socket="$TROOT/mysql.sock" tests/v2_m11_policy_http_tests.php

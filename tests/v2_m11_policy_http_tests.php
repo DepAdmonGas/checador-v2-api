@@ -236,6 +236,12 @@ if ($reproduceOmission) {
     echo 'T11_BATCH_POLICY_READBACK ' . json_encode(['effective_date'=>$effectiveA,'selected_policy'=>$selectedA,'preflight'=>$controlledPreview['plan']['reason']??null,'first_batch'=>$atStart['batch'],'entry_expired'=>$atTolerance['batch']['automatic_lateness']??null,'possible_absence'=>$atPossibleAbsence['batch']['automatic_lateness']??null,'level2_reason'=>$atPossibleAbsence['batch']['level2_reason']??null,'shift_id'=>$shiftId,'counts_before_replay'=>$firstCounts,'counts_after_replay'=>$secondCounts,'administrative_falta_count'=>$absenceCount], JSON_UNESCAPED_SLASHES) . PHP_EOL;
 }
 
+if (!$reproduceOmission && isset($shiftId) && (int)$shiftId > 0) {
+    require __DIR__ . '/v2_administrative_adjustment_write_http_tests.php';
+} else {
+    $assert(false, 'B03 authenticated HTTP fixture requires canonical shift materialization from the non-reproduction run');
+}
+
 $readAOld = $request('GET', $policyUri . '?workplace_id=' . $localityA . '&effective_date=' . rawurlencode('2026-12-04'), null, $tokenA);
 $readANew = $request('GET', $policyUri . '?workplace_id=' . $localityA . '&effective_date=' . rawurlencode($effectiveA), null, $tokenA);
 $readBNew = $request('GET', $policyUri . '?workplace_id=' . $localityB . '&effective_date=' . rawurlencode($effectiveA), null, $tokenB);

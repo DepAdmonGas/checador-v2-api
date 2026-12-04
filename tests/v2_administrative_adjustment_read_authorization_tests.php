@@ -18,3 +18,15 @@ if ($failures !== []) {
     exit(1);
 }
 echo count($cases) . "/" . count($cases) . " administrative adjustment authorization unit cases PASS\n";
+$writeCases = [
+    ['edit grant permits adjustment write', ['editar' => 1], null, 'editar', true],
+    ['read-only grant cannot write adjustment', ['leer' => 1, 'editar' => 0], null, 'editar', false],
+    ['direct module denial overrides position edit grant', ['editar' => 0], ['editar' => 1], 'editar', false],
+    ['unknown permission fails closed', ['editar' => 1], null, 'crear', false],
+];
+foreach ($writeCases as [$name, $direct, $position, $permission, $expected]) {
+    if (AdministrativeAdjustmentReadAuthorization::decidePermission($direct, $position, $permission) !== $expected) {
+        fwrite(STDERR, "FAIL: {$name}\n"); exit(1);
+    }
+}
+echo count($writeCases) . "/" . count($writeCases) . " administrative adjustment write ACL cases PASS\n";

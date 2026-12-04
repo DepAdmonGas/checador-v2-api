@@ -3,19 +3,21 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Portal3JwtAuthHelper.php';
 
-/** Read-only, module-scoped authorization for the new administrative-adjustment projection. */
+/** Module-scoped authorization shared by administrative-adjustment read/write boundaries. */
 final class AdministrativeAdjustmentReadAuthorization
 {
     public const MODULE_KEY = 'checador-v2-ajustes';
 
-    public static function decidePermission(?array $directSameModule, ?array $positionGrant): bool
+    public static function decidePermission(?array $directSameModule, ?array $positionGrant, string $permission = 'leer'): bool
     {
+        if (!in_array($permission, ['leer', 'editar'], true)) return false;
         $grant = $directSameModule ?? $positionGrant;
-        return $grant !== null && (int) ($grant['leer'] ?? 0) === 1;
+        return $grant !== null && (int) ($grant[$permission] ?? 0) === 1;
     }
 
-    public static function authorize(mysqli $db, array $user): array
+    public static function authorize(mysqli $db, array $user, string $permission = 'leer'): array
     {
+        if (!in_array($permission, ['leer', 'editar'], true)) return self::denied('FUNCTION_PERMISSION_DENIED', 403);
         try {
             $module = self::one($db, 'SELECT id, activo FROM modulos_dpto_operativo WHERE clave = ? LIMIT 1', 's', [self::MODULE_KEY]);
             if (!$module || (int) ($module['activo'] ?? 0) !== 1) {
@@ -25,16 +27,16 @@ final class AdministrativeAdjustmentReadAuthorization
             $positionId = (int) ($user['id_puesto'] ?? 0);
             if ($userId < 1) return self::denied('UNAUTHORIZED', 401);
 
-            $directRows = self::rows($db, 'SELECT leer FROM modulos_usuarios_do WHERE id_modulo = ? AND id_usuario = ?', 'ii', [(int) $module['id'], $userId]);
+            $directRows = self::rows($db, 'SELECT leer, editar FROM modulos_usuarios_do WHERE id_modulo = ? AND id_usuario = ?', 'ii', [(int) $module['id'], $userId]);
             if (count($directRows) > 1) return self::denied('FUNCTION_PERMISSION_DENIED', 403);
             $direct = $directRows[0] ?? null;
             $positionRows = [];
             if ($direct === null && $positionId > 0) {
-                $positionRows = self::rows($db, 'SELECT leer FROM modulos_puestos_do WHERE id_modulo = ? AND id_puesto = ?', 'ii', [(int) $module['id'], $positionId]);
+                $positionRows = self::rows($db, 'SELECT leer, editar FROM modulos_puestos_do WHERE id_modulo = ? AND id_puesto = ?', 'ii', [(int) $module['id'], $positionId]);
                 if (count($positionRows) > 1) return self::denied('FUNCTION_PERMISSION_DENIED', 403);
             }
             $position = $positionRows[0] ?? null;
-            if (!self::decidePermission($direct, $position)) return self::denied('FUNCTION_PERMISSION_DENIED', 403);
+            if (!self::decidePermission($direct, $position, $permission)) return self::denied('FUNCTION_PERMISSION_DENIED', 403);
 
             $columns = ['activo', 'estaciones_soportadas', 'tipo_departamento'];
             foreach (['tipo', 'allow_all', 'departamentos_soportados'] as $optional) {

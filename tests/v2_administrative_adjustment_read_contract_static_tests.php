@@ -9,9 +9,9 @@ $stripComments = static fn(string $source): string => (string) preg_replace('~/\
 $code = $stripComments($controller . $authorization);
 $checks = [
     str_contains($routes, "'administrative-adjustments'") && str_contains($routes, 'handleList()') && str_contains($routes, 'handleDetail('),
-    str_contains($controller, 'REQUEST_METHOD') && str_contains($controller, "'GET'") && str_contains($routes, "header('Allow: GET')"),
-    str_contains($authorization, "'checador-v2-ajustes'") && str_contains($authorization, 'SELECT leer FROM modulos_usuarios_do WHERE id_modulo = ? AND id_usuario = ?'),
-    str_contains($authorization, 'decidePermission($direct, $position)') && str_contains($authorization, 'resolveStationScope'),
+    str_contains($controller, 'REQUEST_METHOD') && str_contains($controller, "'GET'") && str_contains($routes, "header('Allow: GET, POST')"),
+    str_contains($authorization, "'checador-v2-ajustes'") && str_contains($authorization, 'SELECT leer, editar FROM modulos_usuarios_do WHERE id_modulo = ? AND id_usuario = ?'),
+    str_contains($authorization, 'decidePermission(?array $directSameModule, ?array $positionGrant, string $permission') && str_contains($authorization, 'resolveStationScope'),
     str_contains($controller, "ORDER BY a.id ASC LIMIT ? OFFSET ?") && str_contains($controller, 'DATE_RANGE_TOO_LARGE'),
     str_contains($controller, 'linked_evaluation_count') && str_contains($controller, 'op_rh_v2_evaluaciones_ajustes'),
     str_contains($controller, "WHERE a.uuid_ajuste = ? ORDER BY e.fecha_jornada_local") && str_contains($controller, 'revision_history'),
