@@ -462,8 +462,16 @@ class AdministrativeIncidenceV2Controller
             return;
         }
 
-        // 4. Query existing evaluation (latest revision) - PURE READ ONLY
-        $stmtEval = $conexion->prepare("SELECT id, id_jornada_programada, id_calculo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo_admin, version_politica, estado_evaluacion, estado_revision_humana, fingerprint_ejecucion, creado_at_utc FROM op_rh_v2_evaluaciones_administrativas WHERE id_personal = ? AND id_estacion = ? AND fecha_jornada_local = ? ORDER BY revision_numero DESC LIMIT 1");
+        // B01 attribution is an additive read projection. Keep the endpoint
+        // compatible before migration by returning NULL aliases until all
+        // durable provenance fields exist.
+        $hasHumanAttribution = Portal3JwtAuthHelper::hasColumn($conexion, 'op_rh_v2_evaluaciones_administrativas', 'revisado_por_usuario_id')
+            && Portal3JwtAuthHelper::hasColumn($conexion, 'op_rh_v2_evaluaciones_administrativas', 'revisado_por_puesto_id')
+            && Portal3JwtAuthHelper::hasColumn($conexion, 'op_rh_v2_evaluaciones_administrativas', 'motivo_revision_humana');
+        $humanAttributionSelect = $hasHumanAttribution
+            ? 'revisado_por_usuario_id,revisado_por_puesto_id,motivo_revision_humana'
+            : 'NULL AS revisado_por_usuario_id,NULL AS revisado_por_puesto_id,NULL AS motivo_revision_humana';
+        $stmtEval = $conexion->prepare("SELECT id, id_jornada_programada, id_calculo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo_admin, version_politica, estado_evaluacion, estado_revision_humana, fingerprint_ejecucion, creado_at_utc, {$humanAttributionSelect} FROM op_rh_v2_evaluaciones_administrativas WHERE id_personal = ? AND id_estacion = ? AND fecha_jornada_local = ? ORDER BY revision_numero DESC LIMIT 1");
         if (!$stmtEval) {
             $classBD->desconectarBD($conexion);
             $this->sendJsonError('SERVER_ERROR', 'Error interno al consultar evaluación administrativa.', 500);
@@ -543,6 +551,7 @@ class AdministrativeIncidenceV2Controller
 
         $classBD->desconectarBD($conexion);
 
+        $createdAtUtc = (new DateTimeImmutable((string)$eval['creado_at_utc'], new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z');
         echo json_encode([
             'status' => 'success',
             'data' => [
@@ -557,7 +566,10 @@ class AdministrativeIncidenceV2Controller
                     'fingerprint' => (string)$eval['fingerprint_ejecucion'],
                     'algorithm_version' => (string)$eval['version_algoritmo_admin'],
                     'policy_version' => (string)$eval['version_politica'],
-                    'created_at_utc' => gmdate('Y-m-d\TH:i:s\Z', strtotime((string)$eval['creado_at_utc'])),
+                    'created_at_utc' => $createdAtUtc,
+                    'actor_user_id' => $eval['revisado_por_usuario_id'] !== null ? (int)$eval['revisado_por_usuario_id'] : null,
+                    'actor_position_id' => $eval['revisado_por_puesto_id'] !== null ? (int)$eval['revisado_por_puesto_id'] : null,
+                    'human_decision_reason' => $eval['motivo_revision_humana'] !== null ? (string)$eval['motivo_revision_humana'] : null,
                     'associated_calculation_revision_id' => (int)$eval['id_calculo_jornada'],
                     'linked_incidences' => $linkedIncidences,
                     'linked_adjustments' => $linkedAdjustments
@@ -2146,6 +2158,7 @@ class AdministrativeIncidenceV2Controller
         // Authorize FALTA requirement check (AUTOMATIC_FALTA = NO)
         $reqAuthorizeFalta = !empty($body['authorize_falta']);
         $canAuthorizeFalta = false;
+        $humanDecisionReason = trim((string)($body['human_decision_reason'] ?? ''));
         if ($reqAuthorizeFalta) {
             // Check if user has checador-v2-incidencias-autorizacion.editar = 1
             $faltaAuthz = Portal3JwtAuthHelper::authorizeModuleByKey($conexion, $auth, 'checador-v2-incidencias-autorizacion', 'editar');
@@ -2154,7 +2167,64 @@ class AdministrativeIncidenceV2Controller
                 $this->sendJsonError('FUNCTION_PERMISSION_DENIED', 'Se requiere permiso checador-v2-incidencias-autorizacion.editar para autorizar FALTA.', 403);
                 return;
             }
+            if ($humanDecisionReason === '' || strlen($humanDecisionReason) > 2000) {
+                $classBD->desconectarBD($conexion);
+                $this->sendJsonError('HUMAN_DECISION_REASON_REQUIRED', 'La confirmación humana de FALTA requiere un motivo de 1 a 2000 bytes.', 400);
+                return;
+            }
+            foreach (['actor_user_id', 'actor_position_id', 'id_puesto', 'revisado_por_usuario_id', 'revisado_por_puesto_id', 'motivo_revision_humana', 'idempotency_key_hash'] as $serverManagedField) {
+                if (array_key_exists($serverManagedField, $body)) {
+                    $classBD->desconectarBD($conexion);
+                    $this->sendJsonError('ACTOR_CONTEXT_MUST_COME_FROM_JWT', 'La identidad, el puesto, la atribución y la clave persistida son administrados por el API.', 400);
+                    return;
+                }
+            }
+            foreach (['revisado_por_usuario_id', 'revisado_por_puesto_id', 'motivo_revision_humana', 'idempotency_key_hash'] as $requiredColumn) {
+                if (!Portal3JwtAuthHelper::hasColumn($conexion, 'op_rh_v2_evaluaciones_administrativas', $requiredColumn)) {
+                    // Do not retain a pre-migration miss in a long-lived FPM
+                    // worker; the gate will re-check the schema next request.
+                    Portal3JwtAuthHelper::clearCache();
+                    $classBD->desconectarBD($conexion);
+                    $this->sendJsonError('HUMAN_FALTA_ATTRIBUTION_SCHEMA_REQUIRED', 'La confirmación humana de FALTA permanece cerrada hasta instalar la migración aditiva B01.', 503);
+                    return;
+                }
+            }
+            $uniqueKey = $conexion->query("SELECT COUNT(*) AS c FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='op_rh_v2_evaluaciones_administrativas' AND index_name='uk_v2_eval_human_falta_idempotency' AND non_unique=0");
+            $hasIdempotencyConstraint = $uniqueKey && (int)$uniqueKey->fetch_assoc()['c'] === 1;
+            if ($uniqueKey) $uniqueKey->free();
+            if (!$hasIdempotencyConstraint) {
+                $classBD->desconectarBD($conexion);
+                $this->sendJsonError('HUMAN_FALTA_ATTRIBUTION_SCHEMA_REQUIRED', 'La confirmación humana de FALTA requiere el índice único de idempotencia B01.', 503);
+                return;
+            }
             $canAuthorizeFalta = true;
+        }
+
+        if ($canAuthorizeFalta) {
+            try {
+                $humanResult = $this->executeHumanFaltaDecision(
+                    $conexion, $auth, $workerId, $workplaceId, $workDate,
+                    $expectedCalcRevId, $idempotencyKey, $humanDecisionReason
+                );
+                $classBD->desconectarBD($conexion);
+                http_response_code((int)$humanResult['http_status']);
+                echo json_encode($humanResult['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                return;
+            } catch (Throwable $error) {
+                $classBD->desconectarBD($conexion);
+                $code = $error instanceof DomainException
+                    ? $error->getMessage()
+                    : (($error instanceof RuntimeException && $error->getMessage() === 'HUMAN_FALTA_NOT_ELIGIBLE')
+                        ? 'HUMAN_FALTA_NOT_ELIGIBLE' : 'SERVER_ERROR');
+                $statusCode = match ($code) {
+                    'FUNCTION_PERMISSION_DENIED', 'STATION_SCOPE_DENIED' => 403,
+                    'WORKER_NOT_FOUND', 'CALCULATION_NOT_FOUND' => 404,
+                    'IDEMPOTENCY_CONFLICT', 'STALE_REVISION_CONFLICT', 'HUMAN_FALTA_NOT_ELIGIBLE', 'HUMAN_FALTA_ALREADY_DECIDED', 'ACTOR_AUTHORITY_CHANGED' => 409,
+                    default => 500,
+                };
+                $this->sendJsonError($code, 'No fue posible registrar la confirmación humana de FALTA.', $statusCode);
+                return;
+            }
         }
 
         // 6. Idempotency check
@@ -2258,6 +2328,211 @@ class AdministrativeIncidenceV2Controller
 
         http_response_code(200);
         echo json_encode($responseData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** Persist one explicitly authorized FALTA decision with durable, actor-scoped provenance. */
+    private function executeHumanFaltaDecision(
+        mysqli $db,
+        array $auth,
+        int $workerId,
+        int $workplaceId,
+        string $workDate,
+        ?int $expectedCalculationId,
+        string $idempotencyKey,
+        string $reason
+    ): array {
+        $actorId = (int)($auth['user_id'] ?? 0);
+        $actor = null;
+        if ($actorId < 1) throw new DomainException('UNAUTHORIZED');
+        $keyHash = hash('sha256', "b01-human-falta-v1\0" . $actorId . "\0" . $idempotencyKey);
+        $db->begin_transaction();
+        try {
+            // Lock the institutional actor row so this immutable snapshot
+            // records the active position used by the decision.
+            $actorStmt = $db->prepare('SELECT id,id_puesto,id_gas,estatus FROM tb_usuarios WHERE id=? FOR UPDATE');
+            if (!$actorStmt) throw new RuntimeException('ACTOR_READ_FAILED');
+            $actorStmt->bind_param('i', $actorId);
+            $actorStmt->execute();
+            $actor = $actorStmt->get_result()->fetch_assoc();
+            $actorStmt->close();
+            if (!$actor || (int)$actor['estatus'] !== 0 || (int)$actor['id_puesto'] < 1) throw new DomainException('ACTOR_AUTHORITY_CHANGED');
+            $freshAuth = $auth;
+            $freshAuth['user_id'] = $actorId;
+            $freshAuth['id_puesto'] = (int)$actor['id_puesto'];
+            $freshAuth['id_gas'] = (int)$actor['id_gas'];
+
+            // Re-resolve effective ACL and station scope under the same DB
+            // transaction; actor_id and position are never accepted from JSON.
+            $faltaAuthz = Portal3JwtAuthHelper::authorizeModuleByKey($db, $freshAuth, 'checador-v2-incidencias-autorizacion', 'editar');
+            if (!($faltaAuthz['success'] ?? false)) throw new DomainException('FUNCTION_PERMISSION_DENIED');
+            if (!in_array($workplaceId, $faltaAuthz['authorized_stations'] ?? [], true)) throw new DomainException('STATION_SCOPE_DENIED');
+
+            $existingStmt = $db->prepare('SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE idempotency_key_hash=? LIMIT 1 FOR UPDATE');
+            if (!$existingStmt) throw new RuntimeException('HUMAN_FALTA_IDEMPOTENCY_READ_FAILED');
+            $existingStmt->bind_param('s', $keyHash);
+            $existingStmt->execute();
+            $existing = $existingStmt->get_result()->fetch_assoc();
+            $existingStmt->close();
+            if ($existing !== null) {
+                if (!$this->humanFaltaRequestMatches($existing, $actorId, (int)$actor['id_puesto'], $workerId, $workplaceId, $workDate, $expectedCalculationId, $reason, $keyHash)) {
+                    throw new DomainException('IDEMPOTENCY_CONFLICT');
+                }
+                $db->commit();
+                return ['http_status'=>200,'body'=>$this->humanFaltaResponse($existing, true)];
+            }
+
+            // Resolve and lock the exact current worker/workplace/date
+            // calculation. This pins the human decision to a real revision.
+            $calcStmt = $db->prepare('SELECT c.id,c.id_jornada_programada,c.id_personal,c.id_estacion,c.fecha_jornada_local
+                FROM op_rh_v2_calculos_jornada c
+                JOIN op_rh_v2_jornadas_programadas j ON j.id=c.id_jornada_programada
+                WHERE c.id_personal=? AND c.id_estacion=? AND c.fecha_jornada_local=?
+                  AND j.id_personal=c.id_personal AND j.id_estacion=c.id_estacion AND j.fecha_jornada_local=c.fecha_jornada_local
+                ORDER BY c.revision_numero DESC,c.id DESC LIMIT 1 FOR UPDATE');
+            if (!$calcStmt) throw new RuntimeException('CALCULATION_READ_FAILED');
+            $calcStmt->bind_param('iis', $workerId, $workplaceId, $workDate);
+            $calcStmt->execute();
+            $calc = $calcStmt->get_result()->fetch_assoc();
+            $calcStmt->close();
+            if (!$calc) throw new DomainException('CALCULATION_NOT_FOUND');
+            $calculationId = (int)$calc['id'];
+            if ($expectedCalculationId !== null && $expectedCalculationId !== $calculationId) throw new DomainException('STALE_REVISION_CONFLICT');
+            $journeyId = (int)$calc['id_jornada_programada'];
+
+            // A concurrent request can pass the first idempotency lookup
+            // before the winner commits, then wait on this calculation lock.
+            // Recheck after acquiring it so the loser returns the committed
+            // decision as a replay instead of reporting an already-decided conflict.
+            $existingStmt = $db->prepare('SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE idempotency_key_hash=? LIMIT 1 FOR UPDATE');
+            if (!$existingStmt) throw new RuntimeException('HUMAN_FALTA_IDEMPOTENCY_READ_FAILED');
+            $existingStmt->bind_param('s', $keyHash);
+            $existingStmt->execute();
+            $existing = $existingStmt->get_result()->fetch_assoc();
+            $existingStmt->close();
+            if ($existing !== null) {
+                if (!$this->humanFaltaRequestMatches($existing, $actorId, (int)$actor['id_puesto'], $workerId, $workplaceId, $workDate, $expectedCalculationId, $reason, $keyHash)) {
+                    throw new DomainException('IDEMPOTENCY_CONFLICT');
+                }
+                $db->commit();
+                return ['http_status'=>200,'body'=>$this->humanFaltaResponse($existing, true)];
+            }
+
+            $latestStmt = $db->prepare('SELECT id,estado_evaluacion,estado_revision_humana,revisado_por_usuario_id
+                FROM op_rh_v2_evaluaciones_administrativas
+                WHERE id_jornada_programada=? ORDER BY revision_numero DESC,id DESC LIMIT 1 FOR UPDATE');
+            if (!$latestStmt) throw new RuntimeException('HUMAN_FALTA_HISTORY_READ_FAILED');
+            $latestStmt->bind_param('i', $journeyId);
+            $latestStmt->execute();
+            $latest = $latestStmt->get_result()->fetch_assoc();
+            $latestStmt->close();
+            if ($latest && ((string)$latest['estado_evaluacion'] === 'FALTA'
+                || in_array((string)$latest['estado_revision_humana'], ['REVIEWED_APPROVED','REVIEWED_REJECTED'], true)
+                || ($latest['revisado_por_usuario_id'] !== null))) {
+                throw new DomainException('HUMAN_FALTA_ALREADY_DECIDED');
+            }
+
+            $service = new \modelo\v2\journey\AdministrativeEvaluationService($db);
+            $evaluation = $service->evaluateShiftAdministration($workerId, $workplaceId, $workDate, [
+                'expected_calculation_revision_id'=>$calculationId,
+                'calculation_revision_id'=>$calculationId,
+                'human_authorized_falta'=>true,
+                'enforce_p3g_human_falta_gate'=>true,
+                'join_existing_transaction'=>true,
+                'human_falta_attribution'=>[
+                    'actor_user_id'=>$actorId,
+                    'actor_position_id'=>(int)$actor['id_puesto'],
+                    'reason'=>$reason,
+                    'idempotency_key_hash'=>$keyHash,
+                ],
+            ]);
+            if (($evaluation['estado_evaluacion'] ?? null) !== 'FALTA'
+                || ($evaluation['estado_revision_humana'] ?? null) !== 'REVIEWED_APPROVED'
+                || !empty($evaluation['is_existing'])) {
+                throw new DomainException('HUMAN_FALTA_NOT_ELIGIBLE');
+            }
+
+            $readbackStmt = $db->prepare('SELECT id,id_jornada_programada,id_calculo_jornada,id_personal,id_estacion,fecha_jornada_local,
+                    revision_numero,estado_evaluacion,estado_revision_humana,revisado_por_usuario_id,revisado_por_puesto_id,
+                    motivo_revision_humana,idempotency_key_hash,creado_at_utc
+                FROM op_rh_v2_evaluaciones_administrativas WHERE id=? FOR UPDATE');
+            if (!$readbackStmt) throw new RuntimeException('HUMAN_FALTA_READBACK_FAILED');
+            $evaluationId = (int)$evaluation['id_evaluacion'];
+            $readbackStmt->bind_param('i', $evaluationId);
+            $readbackStmt->execute();
+            $row = $readbackStmt->get_result()->fetch_assoc();
+            $readbackStmt->close();
+            if (!$row || !$this->humanFaltaRequestMatches($row, $actorId, (int)$actor['id_puesto'], $workerId, $workplaceId, $workDate, $calculationId, $reason, $keyHash)) {
+                throw new RuntimeException('HUMAN_FALTA_READBACK_MISMATCH');
+            }
+            $db->commit();
+            return ['http_status'=>200,'body'=>$this->humanFaltaResponse($row, false)];
+        } catch (Throwable $error) {
+            try { $db->rollback(); } catch (Throwable) {}
+            // A concurrent request with the same request digest may win the
+            // unique-key race. Re-read after rollback and return only an exact
+            // semantic replay; any divergent payload conflicts.
+            if ($error instanceof \mysqli_sql_exception && (int)$error->getCode() === 1062) {
+                $stmt = $db->prepare('SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE idempotency_key_hash=? LIMIT 1');
+                if ($stmt) {
+                    $stmt->bind_param('s', $keyHash);
+                    $stmt->execute();
+                    $existing = $stmt->get_result()->fetch_assoc();
+                    $stmt->close();
+                    if ($existing) {
+                        if ($this->humanFaltaRequestMatches($existing, $actorId, (int)($actor['id_puesto'] ?? 0), $workerId, $workplaceId, $workDate, $expectedCalculationId, $reason, $keyHash)) {
+                            return ['http_status'=>200,'body'=>$this->humanFaltaResponse($existing, true)];
+                        }
+                        throw new DomainException('IDEMPOTENCY_CONFLICT');
+                    }
+                }
+            }
+            throw $error;
+        }
+    }
+
+    private function humanFaltaRequestMatches(
+        array $row,
+        int $actorId,
+        int $positionId,
+        int $workerId,
+        int $workplaceId,
+        string $workDate,
+        ?int $expectedCalculationId,
+        string $reason,
+        string $keyHash
+    ): bool {
+        return (int)($row['revisado_por_usuario_id'] ?? 0) === $actorId
+            && (int)($row['revisado_por_puesto_id'] ?? 0) === $positionId
+            && (int)($row['id_personal'] ?? 0) === $workerId
+            && (int)($row['id_estacion'] ?? 0) === $workplaceId
+            && (string)($row['fecha_jornada_local'] ?? '') === $workDate
+            && ($expectedCalculationId === null || (int)($row['id_calculo_jornada'] ?? 0) === $expectedCalculationId)
+            && (string)($row['estado_evaluacion'] ?? '') === 'FALTA'
+            && (string)($row['estado_revision_humana'] ?? '') === 'REVIEWED_APPROVED'
+            && hash_equals((string)($row['idempotency_key_hash'] ?? ''), $keyHash)
+            && hash_equals((string)($row['motivo_revision_humana'] ?? ''), $reason);
+    }
+
+    private function humanFaltaResponse(array $row, bool $replay): array
+    {
+        $authorizedAt = new DateTimeImmutable((string)$row['creado_at_utc'], new DateTimeZone('UTC'));
+        return ['status'=>'success','data'=>[
+            'decision'=>'FALTA_CONFIRMED',
+            'worker_id'=>(int)$row['id_personal'],
+            'workplace_id'=>(int)$row['id_estacion'],
+            'work_date'=>(string)$row['fecha_jornada_local'],
+            'journey_id'=>(int)$row['id_jornada_programada'],
+            'calculation_revision_id'=>(int)$row['id_calculo_jornada'],
+            'evaluation_id'=>(int)$row['id'],
+            'revision_number'=>(int)$row['revision_numero'],
+            'administrative_status'=>(string)$row['estado_evaluacion'],
+            'human_review_status'=>(string)$row['estado_revision_humana'],
+            'actor_user_id'=>(int)$row['revisado_por_usuario_id'],
+            'actor_position_id'=>(int)$row['revisado_por_puesto_id'],
+            'reason'=>(string)$row['motivo_revision_humana'],
+            'authorized_at_utc'=>$authorizedAt->format('Y-m-d\TH:i:s\Z'),
+            'idempotent_replay'=>$replay,
+        ]];
     }
 
     /** Validate and freeze the policy/check provenance before the incidence transaction begins. */

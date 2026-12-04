@@ -474,7 +474,19 @@ class AdministrativeEvaluationService {
             // SHA256 Fingerprint calculation
             $humanAuthorizedFalta = !empty($options['human_authorized_falta']);
             $enforceP3gGate = !empty($options['enforce_p3g_human_falta_gate']);
+            $humanFaltaAttribution = $options['human_falta_attribution'] ?? null;
+            if ($humanAuthorizedFalta) {
+                if (!is_array($humanFaltaAttribution)
+                    || (int)($humanFaltaAttribution['actor_user_id'] ?? 0) < 1
+                    || (int)($humanFaltaAttribution['actor_position_id'] ?? 0) < 1
+                    || trim((string)($humanFaltaAttribution['reason'] ?? '')) === ''
+                    || strlen((string)($humanFaltaAttribution['reason'] ?? '')) > 2000
+                    || !preg_match('/\A[a-f0-9]{64}\z/D', (string)($humanFaltaAttribution['idempotency_key_hash'] ?? ''))) {
+                    throw new RuntimeException('HUMAN_FALTA_ATTRIBUTION_REQUIRED');
+                }
+            }
             $fpSuffix = ($humanAuthorizedFalta ? '_FALTA_AUTH' : '') . ($enforceP3gGate ? '_HUMAN_FALTA_GATE' : '');
+            if ($humanAuthorizedFalta) $fpSuffix .= '_HUMAN_DECISION_' . (string)$humanFaltaAttribution['idempotency_key_hash'];
             $fpRaw = "{$jornadaId}_{$calculationHeaderId}_{$strInc}_{$strAdj}_{$this->algorithmVersion}_{$this->policyVersion}{$fpSuffix}";
             $fingerprint = hash('sha256', $fpRaw);
 
@@ -576,10 +588,12 @@ class AdministrativeEvaluationService {
                     $evalState = 'REVIEW_REQUIRED';
                     $humanReviewState = 'PENDING_REVIEW';
                 } else if ($p1Status === 'UNMATCHED_NO_PUNCHES' && $p2Status === 'UNMATCHED_NO_PUNCHES') {
-                    if ($l2Status === 'VERIFIED' && empty($applicableAdjs) && (!$enforceP3gGate || $humanAuthorizedFalta)) {
-                        // Strict FALTA Prerequisites Satisfied & explicitly authorized by human if gate enforced
+                    if ($l2Status === 'VERIFIED' && empty($applicableAdjs) && $humanAuthorizedFalta) {
+                        // FALTA is a human decision only. Its actor, position,
+                        // reason and idempotency digest are committed with this
+                        // immutable evaluation row by the authenticated HTTP boundary.
                         $evalState = 'FALTA';
-                        $humanReviewState = 'NOT_REQUIRED';
+                        $humanReviewState = 'REVIEWED_APPROVED';
                     } else {
                         $evalState = $enforceP3gGate ? 'REVIEW_REQUIRED' : 'ADMINISTRATIVE_SIN_MARCACION';
                         $humanReviewState = 'PENDING_REVIEW';
@@ -587,11 +601,35 @@ class AdministrativeEvaluationService {
                 }
             }
 
-            // 10. Persist Evaluation Header
-            $stmtInsH = $this->db->prepare("INSERT INTO op_rh_v2_evaluaciones_administrativas 
-                (id_jornada_programada, id_calculo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo_admin, version_politica, estado_evaluacion, estado_revision_humana, fingerprint_ejecucion) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmtInsH->bind_param("iiiisssssss", $jornadaId, $calculationHeaderId, $workerId, $stationId, $workDate, $nextRev, $this->algorithmVersion, $this->policyVersion, $evalState, $humanReviewState, $fingerprint);
+            if ($humanAuthorizedFalta && $evalState !== 'FALTA') {
+                throw new RuntimeException('HUMAN_FALTA_NOT_ELIGIBLE');
+            }
+
+            // 10. Persist Evaluation Header. Ordinary evaluations keep the
+            // pre-B01 INSERT, so they remain compatible before the additive
+            // attribution migration is installed. Only an explicit human
+            // decision requires the B01 columns.
+            if ($humanAuthorizedFalta) {
+                $decisionActorId = (int)$humanFaltaAttribution['actor_user_id'];
+                $decisionPositionId = (int)$humanFaltaAttribution['actor_position_id'];
+                $decisionReason = trim((string)$humanFaltaAttribution['reason']);
+                $decisionKeyHash = (string)$humanFaltaAttribution['idempotency_key_hash'];
+                $stmtInsH = $this->db->prepare("INSERT INTO op_rh_v2_evaluaciones_administrativas
+                    (id_jornada_programada, id_calculo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero,
+                     version_algoritmo_admin, version_politica, estado_evaluacion, estado_revision_humana, fingerprint_ejecucion,
+                     revisado_por_usuario_id, revisado_por_puesto_id, motivo_revision_humana, idempotency_key_hash, creado_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())");
+                $stmtInsH->bind_param('iiiisisssssiiss', $jornadaId, $calculationHeaderId, $workerId, $stationId, $workDate, $nextRev,
+                    $this->algorithmVersion, $this->policyVersion, $evalState, $humanReviewState, $fingerprint,
+                    $decisionActorId, $decisionPositionId, $decisionReason, $decisionKeyHash);
+            } else {
+                $stmtInsH = $this->db->prepare("INSERT INTO op_rh_v2_evaluaciones_administrativas
+                    (id_jornada_programada, id_calculo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero,
+                     version_algoritmo_admin, version_politica, estado_evaluacion, estado_revision_humana, fingerprint_ejecucion)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmtInsH->bind_param('iiiisisssss', $jornadaId, $calculationHeaderId, $workerId, $stationId, $workDate, $nextRev,
+                    $this->algorithmVersion, $this->policyVersion, $evalState, $humanReviewState, $fingerprint);
+            }
             $stmtInsH->execute();
             $evalId = (int)$stmtInsH->insert_id;
             $stmtInsH->close();

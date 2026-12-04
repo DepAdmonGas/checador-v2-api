@@ -598,6 +598,9 @@ p3gd_assert(
 
 // P3GD26: Final FALTA requires explicit human authorization
 // User 983 (resolver) cannot authorize FALTA -> 403 FUNCTION_PERMISSION_DENIED
+$b01Columns = (int)$db->query("SELECT COUNT(*) c FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='op_rh_v2_evaluaciones_administrativas' AND column_name IN ('revisado_por_usuario_id','revisado_por_puesto_id','motivo_revision_humana','idempotency_key_hash')")->fetch_assoc()['c'];
+$b01Unique = (int)$db->query("SELECT COUNT(*) c FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='op_rh_v2_evaluaciones_administrativas' AND index_name='uk_v2_eval_human_falta_idempotency' AND non_unique=0")->fetch_assoc()['c'];
+$b01SchemaReady = $b01Columns === 4 && $b01Unique === 1;
 $res26Resolver = call_p3gd_api('POST', '/api/v2/administrative-evaluations/evaluate', [
     'HTTP_AUTHORIZATION' => $resolverJwt,
     'HTTP_IDEMPOTENCY_KEY' => 'idemp-26-resolver'
@@ -615,16 +618,19 @@ $res26Authorizer = call_p3gd_api('POST', '/api/v2/administrative-evaluations/eva
     'worker_id' => $w1,
     'workplace_id' => 1,
     'work_date' => '2026-10-12',
-    'authorize_falta' => true
+    'authorize_falta' => true,
+    'human_decision_reason' => 'Confirmación humana tras revisar la evidencia disponible.'
 ]));
 $data26Auth = $res26Authorizer['json']['data'] ?? [];
 p3gd_assert(
     $res26Resolver['code'] === 403 &&
-    $res26Authorizer['code'] === 200 &&
-    ($data26Auth['administrative_status'] ?? '') === 'FALTA' &&
-    ($data26Auth['human_review_status'] ?? '') === 'NOT_REQUIRED',
+    ($b01SchemaReady
+        ? ($res26Authorizer['code'] === 200 && ($data26Auth['administrative_status'] ?? '') === 'FALTA'
+            && ($data26Auth['human_review_status'] ?? '') === 'REVIEWED_APPROVED'
+            && (int)($data26Auth['actor_user_id'] ?? 0) === 984)
+        : ($res26Authorizer['code'] === 503 && ($res26Authorizer['json']['error'] ?? '') === 'HUMAN_FALTA_ATTRIBUTION_SCHEMA_REQUIRED')),
     'P3GD26',
-    'Final FALTA requires explicit human authorization by checador-v2-incidencias-autorizacion'
+    'Final FALTA requires explicit authorization and durable B01 attribution; remains closed before the attribution schema exists'
 );
 
 // P3GD27: Zero automatic payroll effect
