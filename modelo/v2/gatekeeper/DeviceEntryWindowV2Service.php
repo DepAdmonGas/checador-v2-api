@@ -17,6 +17,7 @@ require_once __DIR__ . '/../shift/ScheduleResolutionService.php';
 require_once __DIR__ . '/../shift/WorkplaceTimezoneAuthorityService.php';
 require_once __DIR__ . '/../WorkplacePhysicalStationResolver.php';
 require_once __DIR__ . '/DeviceEntryPolicyV2.php';
+require_once __DIR__ . '/../journey/JourneyLateExitEligibility.php';
 
 class DeviceEntryWindowV2Service
 {
@@ -602,6 +603,12 @@ class DeviceEntryWindowV2Service
         return (new DeviceEntryPolicyV2($this->db))->resolve($workplace, $date);
     }
 
+    /** Canonical persisted proof; protected only to permit deterministic unit doubles. */
+    protected function canonicalOpenPriorSegment(int $worker, int $workplace, int $physical, string $date): ?array
+    {
+        return JourneyLateExitEligibility::openSegment($this->db, $worker, $workplace, $physical, $date);
+    }
+
     private function ambiguousWindow(string $reference): array
     {
         return ['success'=>true, 'code'=>200, 'data'=>[
@@ -636,7 +643,7 @@ class DeviceEntryWindowV2Service
         if (!isset($schedule['horario_local']['timezone'])) throw new RuntimeException('ENTRY_TIMEZONE_UNRESOLVED');
         $tz = new DateTimeZone($schedule['horario_local']['timezone']);
         $segments = [];
-        foreach ($schedule['horario_local']['segmentos'] ?? [] as $segment) {
+        foreach ($schedule['horario_local']['segmentos'] ?? [] as $segmentIndex => $segment) {
             $type = $segment['tipo_segmento'] ?? $segment['tipo'] ?? null;
             if ($type === 'BREAK') continue;
             if ($type !== 'WORK') throw new RuntimeException('ENTRY_SEGMENT_UNRESOLVED');
@@ -653,7 +660,7 @@ class DeviceEntryWindowV2Service
                 $times[] = $dt;
             }
             if ($times[1] <= $times[0]) throw new RuntimeException('ENTRY_SEGMENT_UNRESOLVED');
-            $segments[] = ['date'=>$date, 'start'=>$times[0], 'end'=>$times[1]];
+            $segments[] = ['date'=>$date, 'ordinal'=>(int)($segment['ordinal']??$segmentIndex+1), 'start'=>$times[0], 'end'=>$times[1]];
         }
         if (!$segments) throw new RuntimeException('ENTRY_SEGMENT_UNRESOLVED');
         usort($segments, static fn($a,$b) => $a['start'] <=> $b['start']);
@@ -683,7 +690,17 @@ class DeviceEntryWindowV2Service
             $day = $now->modify("-$days days")->format('Y-m-d');
             $schedule = $this->scheduleResolutionService->resolveSchedule($worker, $workplace, $day);
             foreach ($this->workSegments($schedule, $day) as $seg) {
-                if ($seg['start'] <= $now && $seg['end']->modify('+4 hours') >= $now) $prior[] = $seg;
+                if ($seg['start'] > $now) continue;
+                $withinOrdinaryWindow = $seg['end']->modify('+4 hours') >= $now;
+                $open = null;
+                if (!$withinOrdinaryWindow) {
+                    $open = $this->canonicalOpenPriorSegment($worker, $workplace, $physical, $seg['date']);
+                    if ($open !== null && (int)$open['ordinal_segmento'] !== (int)($seg['ordinal'] ?? 0)) $open = null;
+                }
+                if ($withinOrdinaryWindow || $open !== null) {
+                    $seg['canonical_late_exit_open'] = $open !== null;
+                    $prior[] = $seg;
+                }
             }
         }
         // Consider the next logical date before midnight, including DAY_OFF today.
@@ -727,11 +744,12 @@ class DeviceEntryWindowV2Service
             $to = $seg['end']->modify('+4 hours');
             if ($next !== null && $next['earliest'] <= $to) $to = $next['earliest']->modify('-1 second');
             if ($to < $from) throw new RuntimeException('ENTRY_SEGMENT_OVERLAP');
-            if ($seg['end']->modify('+4 hours') < $now && ($target === null || $to < $target['start']->modify('-4 hours'))) continue;
+            $lateOpen = !empty($seg['canonical_late_exit_open']);
+            if ($seg['end']->modify('+4 hours') < $now && !$lateOpen) continue;
             $ctx = $this->fetchCandidatePunchesForWindow($worker, $physical, $fmt($from), $fmt($to));
             if ($ctx['has_workplace_mismatch'] || $ctx['has_ambiguity']) $ambiguous = true;
             $count = count($ctx['punches']);
-            if ($count === 1 && $seg['end']->modify('+4 hours') >= $now) {
+            if ($count === 1 && ($seg['end']->modify('+4 hours') >= $now || $lateOpen)) {
                 $event = $ctx['punches'][0]['ocurrido_at_utc'] ?? '';
                 // A lone near-end event is not reliable proof of an entry.
                 if ($event >= $fmt($seg['earliest']) && $event <= $fmt($now) && $event < $fmt($seg['exit_threshold'])) {

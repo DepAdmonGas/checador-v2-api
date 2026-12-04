@@ -122,11 +122,13 @@ class MockTimezoneAuthorityService extends WorkplaceTimezoneAuthorityService
 class MockScheduleResolutionService extends ScheduleResolutionService
 {
     public string $forceState = 'SCHEDULED';
+    public array $schedulesByDate = [];
 
     public function __construct() {}
 
     public function resolveSchedule(int $idPersonal, int $idEstacion, string $fechaLocal): array
     {
+        if (isset($this->schedulesByDate[$fechaLocal])) return $this->schedulesByDate[$fechaLocal];
         if ($this->forceState === 'UNSCHEDULED' || $idPersonal === 559) {
             return [
                 'id_personal' => $idPersonal,
@@ -196,6 +198,8 @@ class TestableDeviceEntryWindowV2Service extends DeviceEntryWindowV2Service
     public bool $hasWorkplaceMismatch = false;
     public bool $hasAmbiguity = false;
     public int $writeQueryCount = 0;
+    public array $mockCanonicalOpenSegments = [];
+    public ?array $mockEntryPolicy = null;
 
     public function __construct(
         ScheduleResolutionService $scheduleService,
@@ -213,9 +217,15 @@ class TestableDeviceEntryWindowV2Service extends DeviceEntryWindowV2Service
 
     protected function resolveEntryPolicy(int $workplace, string $date): array
     {
+        if ($this->mockEntryPolicy !== null) return DeviceEntryPolicyV2::normalize($this->mockEntryPolicy);
         return DeviceEntryPolicyV2::normalize(['id'=>1, 'policy_version'=>1,
             'early_entry_allowed_minutes'=>null, 'duplicate_punch_window_minutes'=>null,
             'exit_priority_window_minutes'=>null]);
+    }
+
+    protected function canonicalOpenPriorSegment(int $worker, int $workplace, int $physical, string $date): ?array
+    {
+        return $this->mockCanonicalOpenSegments[$date] ?? null;
     }
 
     // Override candidate punch queries to return in-memory fixtures
@@ -432,6 +442,28 @@ assert_test(
     'TEST_11_WORKER_DAY_OFF',
     'Marcación en Día de Descanso aceptada obligatoriamente con ALLOW_DAY_OFF'
 );
+
+// B02: only a latest canonical open J1 V1.1 segment may cross the +4h gate.
+$overnightNow=new DateTimeImmutable('2026-12-04 14:00:00',new DateTimeZone('UTC')); // 08:00 America/Mexico_City
+$mockSchedService->forceState='SCHEDULED';
+$mockSchedService->schedulesByDate['2026-12-04']=['estado_jornada'=>'SCHEDULED','horario_local'=>['timezone'=>'America/Mexico_City','segmentos'=>[
+    ['ordinal'=>1,'tipo'=>'WORK','tipo_segmento'=>'WORK','hora_inicio_local'=>'06:00:00','hora_fin_local'=>'14:00:00','dia_offset_inicio'=>0,'dia_offset_fin'=>0]]]];
+$mockSchedService->schedulesByDate['2026-12-03']=['estado_jornada'=>'SCHEDULED','horario_local'=>['timezone'=>'America/Mexico_City','segmentos'=>[
+    ['ordinal'=>1,'tipo'=>'WORK','tipo_segmento'=>'WORK','hora_inicio_local'=>'19:30:00','hora_fin_local'=>'03:30:00','dia_offset_inicio'=>0,'dia_offset_fin'=>1]]]];
+$service->mockEntryPolicy=['id'=>1,'policy_version'=>2,'early_entry_allowed_minutes'=>10,'duplicate_punch_window_minutes'=>5,'exit_priority_window_minutes'=>60];
+$service->mockPunches=[['id'=>71,'id_estacion_resuelta'=>1,'ocurrido_at_utc'=>'2026-12-04 01:27:27','validation_flags'=>'[]']];
+$service->mockCanonicalOpenSegments['2026-12-03']=['ordinal_segmento'=>1];
+$lateGate=$service->evaluateEntryWindow(2,1,'America/Mexico_City','150','2026-12-04 08:00:00',0,null,null,$overnightNow);
+assert_test(($lateGate['data']['gatekeeper_action']??null)==='ALLOW_EXIT'
+    && ($lateGate['data']['fecha_local']??null)==='2026-12-03'
+    && ($lateGate['data']['inferred_direction']??null)==='EXIT',
+    'TEST_B02_LATE_EXIT_CANONICAL_OPEN', 'B02: salida posterior a cuatro horas usa sólo jornada nocturna J1 abierta y conserva fecha laboral');
+$service->mockCanonicalOpenSegments=[];
+$noOpenGate=$service->evaluateEntryWindow(2,1,'America/Mexico_City','150','2026-12-04 08:00:00',0,null,null,$overnightNow);
+assert_test(($noOpenGate['data']['inferred_direction']??null)==='ENTRY'
+    && ($noOpenGate['data']['fecha_local']??null)==='2026-12-04',
+    'TEST_B02_NO_OPEN_SHIFT_RETAINS_CURRENT_ENTRY', 'B02: sin J1 abierto el turno actual conserva su entrada');
+$service->mockPunches=[];$service->mockCanonicalOpenSegments=[];$service->mockEntryPolicy=null;$mockSchedService->schedulesByDate=[];
 
 // -------------------------------------------------------------------------
 // PRUEBA 12: Zona horaria no resuelta (Fail-closed)

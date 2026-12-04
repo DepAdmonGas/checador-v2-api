@@ -1557,3 +1557,8 @@
 - Archivos: `modelo/v2/AttendancePolicyV2Controller.php`, `tests/v2_m11_policy_http_tests.php`, `tests/run_v2_m11_policy_http_tests.sh` y adenda `docs/v2/CHECADOR_V2_M11_OPERATIONAL_POLICY_WRITE_ADDENDUM_V1.0.md`.
 - Sin migraciones ni cambios de tablas operativas. Pruebas HTTP y MariaDB desechable: local, dev, preprod y production, 45 comprobaciones y cero fallos por ambiente; integración Portal3/API aislada con CSRF, permisos y seis parámetros, código 0.
 - Sin despliegue ni validación visual. Las políticas reales y Architecture Freeze permanecen sin modificar.
+## 2026-12-04 — B02 late exit for a canonically open overnight journey
+
+- Connected the authorized exception through the device gate, real HTTP ingestion, canonical J1 attribution/plan, Level 2 scope and batch reevaluation. Eligibility requires the latest J1 V1.1 revision to contain one open segment with a valid original entry and no exit; the extension ends at the single received candidate and is rechecked under the existing worker lock. The original work date and PunchEvent fields remain unchanged.
+- Synthetic authenticated HTTP E2E: temporary PIN entry validated and linked as TEMPORARY_CODE, 07:45 BIOMETRIC exit admitted after the ordinary 4-hour edge, exact pair persisted to the prior overnight journey, same-UUID replay idempotent, and no next-date journey created. Level 2 stayed `PENDING_SYNC_COMPLETION` and J2 stayed `PENDING_SYNC` because the fixture did not provide sufficient telemetry; neither was promoted or calculated artificially. Relevant gate, classifier and plan regressions passed.
+- No migration or Architecture Freeze change. No operational data was used.

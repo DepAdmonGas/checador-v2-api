@@ -67,7 +67,10 @@ for migration in \
   migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql \
   migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql \
   migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql \
-  migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql; do
+  migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql \
+  migraciones/v2/2026_10_01_000001_create_v2_temporary_access_tables.sql \
+  migraciones/v2/2026_11_30_000001_add_v2_temporary_access_punch_binding.sql \
+  migraciones/v2/2026_11_30_000002_temporary_access_dual_origin_v11.sql; do
   mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < "$migration" >/dev/null
 done
 mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 -e 'ALTER TABLE tb_modulos_config ADD COLUMN departamentos_soportados TEXT NULL'
@@ -79,6 +82,11 @@ export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:
 export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1
 export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
+export CHECADOR_TEMPORARY_DIRECT_ENABLED=1 CHECADOR_TEMPORARY_PIN_ONLY_ENABLED=1
+export CHECADOR_TEMPORARY_PIN_LOOKUP_ACTIVE_KEY_ID=pin-fixture
+export CHECADOR_TEMPORARY_PIN_ATTEMPT_ACTIVE_KEY_ID=attempt-fixture
+export CHECADOR_TEMPORARY_PIN_LOOKUP_HMAC_KEY_RING="$(php -r 'echo json_encode(["pin-fixture"=>base64_encode(str_repeat("L",32))], JSON_THROW_ON_ERROR);')"
+export CHECADOR_TEMPORARY_PIN_ATTEMPT_HMAC_KEY_RING="$(php -r 'echo json_encode(["attempt-fixture"=>base64_encode(str_repeat("A",32))], JSON_THROW_ON_ERROR);')"
 php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT" -t "$PWD" "$PWD/index.php" >"$TROOT/http.log" 2>&1 &
 HTTP_PID=$!
 for _ in {1..100}; do

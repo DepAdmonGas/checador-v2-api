@@ -324,6 +324,7 @@ $assert($partialResponse['status']===400,'partial J1 parameter set is rejected')
 $directorBody=['workplace_id'=>$localityB,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>9,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>46,'early_entry_allowed_minutes'=>2,'duplicate_punch_window_minutes'=>4,'exit_priority_window_minutes'=>90];
 $directorResponse=$request('POST',$policyUri,$directorBody,$jwt($director),'t11-director-station-b');
 $assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director,'authorized Direccion actor writes a supported station using its own grant and scope');
+require __DIR__ . '/v2_b02_late_exit_http_integration_tests.php';
 $db->close();
 
 echo 'T11_ASSERTIONS=' . $assertions . PHP_EOL;

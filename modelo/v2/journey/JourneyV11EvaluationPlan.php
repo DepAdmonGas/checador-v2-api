@@ -21,7 +21,7 @@ final class JourneyV11EvaluationPlan
 
     /** Guard the shared boundary of adjacent segments. Use the SAME clipped
      * bounds as classifyV11, not unrestricted overlapping technical windows. */
-    public static function segmentAlternatives(array $segments, array $events, array $policy, array $possible): array
+    public static function segmentAlternatives(array $segments, array $events, array $policy, array $possible, array $lateExitUpperByOrdinal = []): array
     {
         usort($segments, static fn($a,$b) => (int)$a['ordinal'] <=> (int)$b['ordinal']);
         $bounds = []; $previousEnd = null;
@@ -30,6 +30,12 @@ final class JourneyV11EvaluationPlan
             $start = $time($s['scheduled_start_utc']); $end = $time($s['scheduled_end_utc']);
             if ($end <= $start || ($previousEnd !== null && $start < $previousEnd)) throw new RuntimeException('J1_SEGMENT_ORDER_UNVERIFIED');
             $lo = $start - $policy['early_entry_minutes'] * 60; $hi = $end + 14400;
+            $ordinal=(int)($s['ordinal']??$i+1);
+            if (isset($lateExitUpperByOrdinal[$ordinal])) {
+                $extension=$time($lateExitUpperByOrdinal[$ordinal]);
+                if ($extension < $hi) throw new RuntimeException('J1_LATE_EXIT_EXTENSION_INVALID');
+                $hi=$extension;
+            }
             if ($previousEnd !== null) $lo = max($lo, intdiv($previousEnd + $start, 2));
             if (isset($segments[$i+1])) $hi = min($hi, intdiv($end + $time($segments[$i+1]['scheduled_start_utc']), 2));
             $bounds[] = [$lo,$hi]; $previousEnd = $end;
@@ -111,13 +117,29 @@ final class JourneyV11EvaluationPlan
         $summary=$diagnostic['position_summary'];
         $ids=$target['possible_punch_ids'];
         $active=self::conflictingClaims($claims,$station,$date,$ids);
-        $alternatives=self::segmentAlternatives($segments,$target['raw_punches'],$target['policy'],$ids);
+        $lateExitUpperByOrdinal=is_array($target['late_exit_upper_by_ordinal']??null)?$target['late_exit_upper_by_ordinal']:[];
+        $alternatives=self::segmentAlternatives($segments,$target['raw_punches'],$target['policy'],$ids,$lateExitUpperByOrdinal);
         $possible=array_values(array_intersect($ids,$summary['possible_competition_ids'])); sort($possible,SORT_NUMERIC);
+        // The owner-approved late-exit exception gives the sole event after
+        // the ordinary boundary to this exact, canonically open prior segment.
+        // Persisted claims by another revision still block below; only a
+        // merely possible next-shift singleton is displaced. Multiple late
+        // events are rejected earlier by the eligibility resolver.
+        $lateIds=array_map('intval',is_array($target['late_exit_candidate_ids']??null)?$target['late_exit_candidate_ids']:[]);
+        if ($lateExitUpperByOrdinal && $lateIds) $possible=array_values(array_diff($possible,$lateIds));
         $blockers=[];
         if (($target['window_started']??false)!==true) $blockers[]='J1_WINDOW_NOT_OPEN';
         if ($possible) $blockers[]='J1_POSSIBLE_CROSS_JOURNEY_COMPETITION';
         if ($active) $blockers[]='J1_ACTIVE_REVISION_COMPETITION';
         if ($alternatives) $blockers[]='J1_CROSS_SEGMENT_ALTERNATIVES';
+        foreach ($diagnostic['journey_previews'] as $otherKey=>$other) {
+            if ($otherKey===$key || !is_array($other['late_exit_candidate_ids']??null) || !$other['late_exit_candidate_ids']) continue;
+            $parts=explode(':',(string)$otherKey);
+            $otherDate=$parts[2]??'';
+            if ($otherDate < $date && array_intersect($ids,array_map('intval',$other['late_exit_candidate_ids']))) {
+                $blockers[]='J1_PRIOR_OPEN_LATE_EXIT_OWNS_CANDIDATE'; break;
+            }
+        }
         if ($target['invalid']) $blockers[]='J1_INVALID_CANDIDATE_EVENTS';
         // Historical writers can claim events even while reporting station or
         // validation mismatch. Do not assert cross-version ownership from the

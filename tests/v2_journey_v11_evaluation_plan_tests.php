@@ -48,5 +48,24 @@ $split=[$segment("$date 13:00:00","$date 17:00:00",1),$segment("$date 17:10:00",
 $e=[$punch(5,"$date 17:05:00")];$check(in_array('J1_CROSS_SEGMENT_ALTERNATIVES',$build($diagnostic($split,$e,$policy))['blockers'],true),'shared segment boundary detected');
 $bad=$punch(9,"$date 13:00:00",'REJECTED');$p=$build($diagnostic($day,[$bad],$policy));$check(!$p['eligible_for_writer']&&$p['pairing_results']['unassigned_punches'][0]===['punch_id'=>9,'role'=>'AMBIGUOUS'],'unverified event retained and blocked');
 $d2=$d;$d2['journey_previews'][$key]['window_started']=false;$check(in_array('J1_WINDOW_NOT_OPEN',$build($d2)['blockers'],true),'future window not writable');
+$lateDate='2026-11-27';$lateKey="1005:1:$lateDate";$lateNextKey='1005:1:2026-11-28';
+$lateSeg=[$segment('2026-11-27 19:30:00','2026-11-28 03:30:00')];
+$lateEntry=$punch(98,'2026-11-27 19:27:27');$lateOut=$punch(99,'2026-11-28 07:30:01');
+$lateOldPreview=$pairing->previewCandidatePositions($lateSeg,[$lateEntry,$lateOut],$policy,false,1,1005,[1=>'2026-11-28 07:30:01']);
+$lateOldPreview += ['raw_punches'=>[$lateEntry,$lateOut],'window_started'=>true,'level2_evidence'=>null,
+    'late_exit_upper_by_ordinal'=>[1=>'2026-11-28 07:30:01'],'late_exit_candidate_ids'=>[99]];
+$lateNextSeg=[$segment('2026-11-28 06:00:00','2026-11-28 14:00:00')];
+$lateNextPreview=$preview($lateNextSeg,[$lateOut],$policy,false);
+$lateDiagnostic=['candidate_segments'=>[
+    $lateKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>$lateDate,'segment'=>$lateSeg[0],'policy'=>$policy,'materialized'=>true],
+    $lateNextKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>'2026-11-28','segment'=>$lateNextSeg[0],'policy'=>$policy,'materialized'=>false],
+], 'journey_previews'=>[$lateKey=>$lateOldPreview,$lateNextKey=>$lateNextPreview]];
+$lateDiagnostic['position_summary']=JourneyV11OperationalContext::summarizePositionPreviews($lateDiagnostic['journey_previews']);
+$lateBuild=static fn($claims=[])=>JourneyV11EvaluationPlan::build($lateDiagnostic,1005,1,$lateDate,$claims,null,null);
+$latePlan=$lateBuild();
+$check($latePlan['eligible_for_writer']&&$latePlan['pairing_results']['segment_results'][0]['entry_punch_id']===98&&$latePlan['pairing_results']['segment_results'][0]['exit_punch_id']===99,'owner-authorized late exit outranks an unpersisted next-shift singleton');
+$check($latePlan['level2_status']==='PENDING_SYNC_COMPLETION'&&$latePlan['pairing_results']['overall_status']==='PENDING_SYNC_COMPLETION','late-exit attribution does not promote incomplete Level 2');
+$lateClaim=['pairing_id'=>222,'id_estacion'=>1,'fecha_jornada_local'=>'2026-11-28','version_algoritmo'=>'v2.5-p1-v11','punch_id'=>99,'claim_role'=>'ENTRY'];
+$check(in_array('J1_ACTIVE_REVISION_COMPETITION',$lateBuild([$lateClaim])['blockers'],true),'an already persisted next-shift claim blocks late-exit reassignment');
 putenv('CHECADOR_J1_V11_PERSISTENCE_ENABLED');$check(!JourneyPairingService::v11PersistenceEnabled(),'persistence disabled by default');
 echo "$n PASS (in-memory plan and existing classifiers; no MariaDB writes)\n";

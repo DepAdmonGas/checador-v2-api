@@ -50,7 +50,7 @@ class JourneyPairingService
     /** V1.1 deterministic segment classification for explicitly supplied policy.
      * The caller must establish cross-journey ownership; disputed events fail closed.
      */
-    public static function classifyV11(array $segments, array $punches, array $policy, bool $closed, array $conflictingIds = []): array
+    public static function classifyV11(array $segments, array $punches, array $policy, bool $closed, array $conflictingIds = [], array $lateExitUpperByOrdinal = []): array
     {
         foreach (['early_entry_minutes' => [0, 10], 'repeat_minutes' => [1, 10], 'exit_priority_minutes' => [30, 120]] as $key => [$minimum, $maximum]) {
             if (!isset($policy[$key]) || !is_int($policy[$key]) || $policy[$key] < $minimum || $policy[$key] > $maximum) throw new InvalidArgumentException('INVALID_J1_POLICY');
@@ -65,6 +65,12 @@ class JourneyPairingService
             $start = $time($segment['scheduled_start_utc']); $end = $time($segment['scheduled_end_utc']);
             if ($start >= $end) throw new InvalidArgumentException('INVALID_J1_SEGMENT');
             $lower = $start - $policy['early_entry_minutes'] * 60; $upper = $end + 14400;
+            $ordinal=(int)($segment['ordinal']??$index+1);
+            if (isset($lateExitUpperByOrdinal[$ordinal])) {
+                $lateUpper=$time((string)$lateExitUpperByOrdinal[$ordinal]);
+                if ($lateUpper < $end + 14400) throw new InvalidArgumentException('INVALID_LATE_EXIT_EXTENSION');
+                $upper=$lateUpper;
+            }
             if (isset($segments[$index - 1])) $lower = max($lower, intdiv($time($segments[$index - 1]['scheduled_end_utc']) + $start, 2));
             if (isset($segments[$index + 1])) $upper = min($upper, intdiv($end + $time($segments[$index + 1]['scheduled_start_utc']), 2));
             $candidates = [];
@@ -127,18 +133,18 @@ class JourneyPairingService
 
     /** Read-only diagnostic using the existing classifiers. A singleton probe
      * establishes possible ownership, not a final assignment. Never persists. */
-    public function previewCandidatePositions(array $segments, array $punches, ?array $policy, bool $closed, int $physicalStation, int $worker): array
+    public function previewCandidatePositions(array $segments, array $punches, ?array $policy, bool $closed, int $physicalStation, int $worker, array $lateExitUpperByOrdinal = []): array
     {
         if ($physicalStation < 1 || $worker < 1 || !$segments) throw new InvalidArgumentException('J1_INVALID_PREVIEW_SCOPE');
         usort($segments, static fn($a, $b) => ((int)$a['ordinal']) <=> ((int)$b['ordinal']));
         usort($punches, static fn($a, $b) => strcmp((string)$a['ocurrido_at_utc'], (string)$b['ocurrido_at_utc']) ?: ((int)$a['id'] <=> (int)$b['id']));
         $eligible = []; $excluded = []; $invalid = [];
-        $classify = function (array $events) use ($segments, $policy, $closed, $physicalStation): array {
+        $classify = function (array $events) use ($segments, $policy, $closed, $physicalStation, $lateExitUpperByOrdinal): array {
             if ($policy === null) {
                 $result = $this->allocateSegmentSlots($segments, $events, $physicalStation);
                 return ['segments'=>$result['segment_results'], 'unassigned'=>$result['unassigned_punches']];
             }
-            return self::classifyV11($segments, $events, $policy, $closed);
+            return self::classifyV11($segments, $events, $policy, $closed, [], $lateExitUpperByOrdinal);
         };
         $possible = [];
         foreach ($punches as $p) {

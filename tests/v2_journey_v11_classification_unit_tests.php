@@ -10,6 +10,14 @@ $run = static function (array $segments, array $times, bool $closed = true) use 
 $segment = static fn(string $start, string $end): array => ['scheduled_start_utc'=>'2026-11-26 '.$start, 'scheduled_end_utc'=>'2026-11-26 '.$end];
 $a = [$segment('07:00:00','15:00:00')];
 $r = $run($a, ['06:49:00']); $checks['early event preserved'] = count($r['unassigned']) === 1 && $r['segments'][0]['entry_punch_id'] === null;
+$overnight=[['ordinal'=>1,'scheduled_start_utc'=>'2026-12-03 19:30:00','scheduled_end_utc'=>'2026-12-04 03:30:00']];
+$overnightEvents=[['id'=>71,'ocurrido_at_utc'=>'2026-12-03 19:27:27'],['id'=>72,'ocurrido_at_utc'=>'2026-12-04 07:30:01']];
+$ordinary=JourneyPairingService::classifyV11($overnight,$overnightEvents,$policy,false);
+$checks['late exit after four hours remains unassigned without canonical-open proof'] = $ordinary['segments'][0]['entry_punch_id']===71 && $ordinary['segments'][0]['exit_punch_id']===null && count($ordinary['unassigned'])===1;
+$authorized=JourneyPairingService::classifyV11($overnight,$overnightEvents,$policy,false,[],[1=>'2026-12-04 07:30:01']);
+$checks['late exit exception assigns original event only to explicitly eligible open segment'] = $authorized['segments'][0]['entry_punch_id']===71 && $authorized['segments'][0]['exit_punch_id']===72 && $authorized['segments'][0]['status']==='EXACT_PAIR';
+$shortBound=JourneyPairingService::classifyV11($overnight,$overnightEvents,$policy,false,[],[1=>'2026-12-04 07:30:00']);
+$checks['late exit exception never includes event beyond its explicit upper bound'] = $shortBound['segments'][0]['entry_punch_id']===71 && $shortBound['segments'][0]['exit_punch_id']===null && count($shortBound['unassigned'])===1;
 $r = $run($a, ['06:50:00','15:00:00']); $checks['ten-minute boundary'] = $r['segments'][0]['entry_punch_id'] === 1 && $r['segments'][0]['exit_punch_id'] === 2;
 $r = $run($a, ['07:00:00','15:00:00','15:02:00']); $checks['last exit repeat is selected'] = $r['segments'][0]['entry_punch_id'] === 1 && $r['segments'][0]['exit_punch_id'] === 3 && count($r['segments'][0]['associated_punches']) === 3;
 $r = $run($a, ['15:00:01','15:02:00']); $checks['last exit repeat without entry'] = $r['segments'][0]['entry_punch_id'] === null && $r['segments'][0]['exit_punch_id'] === 2 && count($r['segments'][0]['associated_punches']) === 2;

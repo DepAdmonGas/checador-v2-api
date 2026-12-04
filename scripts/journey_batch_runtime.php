@@ -196,6 +196,7 @@ function journeyProcessorDryRun(mysqli $db,int $worker,int $station,string $date
 /** Resolve one journey's immutable UTC boundaries and physical station. */
 function journeyBatchLevel2Scope(mysqli $db,int $worker,int $workplace,string $date): array {
     require_once __DIR__.'/../modelo/v2/WorkplacePhysicalStationResolver.php';
+    require_once __DIR__.'/../modelo/v2/journey/JourneyLateExitEligibility.php';
     $shift=journeyBatchRows($db,'SELECT id,tipo_jornada,scheduled_start_utc,scheduled_end_utc,payload_segmentos_json FROM op_rh_v2_jornadas_programadas WHERE id_personal=? AND id_estacion=? AND fecha_jornada_local=? ORDER BY id DESC LIMIT 1','iis',[$worker,$workplace,$date])[0]??null;
     if ($shift!==null) {
         if (($shift['tipo_jornada']??null)!=='SCHEDULED') return ['status'=>'UNKNOWN','reason'=>'NO_SCHEDULED_WINDOW'];
@@ -206,6 +207,14 @@ function journeyBatchLevel2Scope(mysqli $db,int $worker,int $workplace,string $d
         if ($from!==$segmentWindow['from_utc']||$to!==$segmentWindow['to_utc']) throw new RuntimeException('BATCH_LEVEL2_WINDOW_UNKNOWN');
         $window=JourneyBatchProcessor::level2EvidenceWindow($segments);
         $from=$window['from_utc']; $to=$window['to_utc'];
+        $latePhysical=WorkplacePhysicalStationResolver::resolve($db,$workplace);
+        if ($latePhysical===null) throw new RuntimeException('BATCH_LEVEL2_STATION_UNRESOLVED');
+        $open=JourneyLateExitEligibility::openSegment($db,$worker,$workplace,(int)$latePhysical,$date);
+        if ($open!==null) {
+            $late=JourneyLateExitEligibility::lateEvents($db,$worker,(int)$latePhysical,$to);
+            if ($late['conflict']) throw new RuntimeException('BATCH_LATE_EXIT_EVIDENCE_CONFLICT');
+            if ($late['upper_utc']!==null) $to=$late['upper_utc'];
+        }
     } else {
         $resolved=(new ScheduleResolutionService($db))->resolveSchedule($worker,$workplace,$date);
         if (($resolved['estado_jornada']??'UNKNOWN')!=='SCHEDULED') return ['status'=>'UNKNOWN','reason'=>'NO_SCHEDULED_WINDOW'];
