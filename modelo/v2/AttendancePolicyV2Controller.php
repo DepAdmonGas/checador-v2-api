@@ -68,11 +68,6 @@ final class AttendancePolicyV2Controller
     public function handleCreate(): void
     {
         $this->setSecurityHeaders();
-        $environment = strtolower(trim((string) ($_ENV['APP_ENV'] ?? getenv('APP_ENV') ?: '')));
-        if (!in_array($environment, ['dev', 'development', 'local'], true)) {
-            $this->sendError('DEVELOPMENT_ONLY', 'La escritura de políticas está limitada al entorno local de desarrollo.', 403);
-            return;
-        }
         $idempotencyKey = $this->header('Idempotency-Key');
         if (preg_match('/\A[A-Za-z0-9._:-]{1,64}\z/D', $idempotencyKey) !== 1) {
             $this->sendError('INVALID_PAYLOAD', "Encabezado 'Idempotency-Key' requerido o inválido.", 400);
@@ -89,6 +84,19 @@ final class AttendancePolicyV2Controller
             ? trim($body['effective_from_local_date']) : '';
         $tolerance = self::nonNegativeInt($body['retardo_tolerance_minutes'] ?? null);
         $deadlineDays = self::nonNegativeInt($body['incidence_deadline_days'] ?? null);
+        $j1Fields = ['early_entry_allowed_minutes', 'duplicate_punch_window_minutes', 'exit_priority_window_minutes'];
+        $j1Provided = array_filter($j1Fields, static fn(string $field): bool => array_key_exists($field, $body));
+        $j1Explicit = count($j1Provided) === count($j1Fields);
+        $j1Input = [];
+        if ($j1Explicit) foreach ($j1Fields as $field) $j1Input[$field] = self::nonNegativeInt($body[$field]);
+        if (($j1Provided !== [] && !$j1Explicit) || ($j1Explicit && (
+            $j1Input['early_entry_allowed_minutes'] === null || $j1Input['early_entry_allowed_minutes'] > 10
+            || $j1Input['duplicate_punch_window_minutes'] === null || $j1Input['duplicate_punch_window_minutes'] < 1 || $j1Input['duplicate_punch_window_minutes'] > 10
+            || $j1Input['exit_priority_window_minutes'] === null || $j1Input['exit_priority_window_minutes'] < 30 || $j1Input['exit_priority_window_minutes'] > 120
+        ))) {
+            $this->sendError('INVALID_PAYLOAD', 'Los tres valores de marcaciones deben estar completos y dentro de los rangos autorizados.', 400);
+            return;
+        }
         $possibleAbsenceProvided = array_key_exists('possible_absence_threshold_minutes', $body);
         $possibleAbsence = $possibleAbsenceProvided
             ? self::nonNegativeInt($body['possible_absence_threshold_minutes']) : null;
@@ -137,7 +145,10 @@ final class AttendancePolicyV2Controller
                         && (string) $existing['effective_from_local_date'] === $effectiveDate
                         && (int) $existing['retardo_tolerance_minutes'] === $tolerance
                         && (int) $existing['incidence_deadline_days'] === $deadlineDays
-                        && $thresholdMatches;
+                        && $thresholdMatches
+                        && (!$j1Explicit || ((int) $existing['early_entry_allowed_minutes'] === $j1Input['early_entry_allowed_minutes']
+                            && (int) $existing['duplicate_punch_window_minutes'] === $j1Input['duplicate_punch_window_minutes']
+                            && (int) $existing['exit_priority_window_minutes'] === $j1Input['exit_priority_window_minutes']));
                     if (!$samePayload) throw new DomainException('IDEMPOTENCY_CONFLICT');
                     $connection->commit();
                     $this->sendJson(200, ['status' => 'success', 'data' => $this->normalizePolicy($existing) + ['idempotent_replay' => true]]);
@@ -165,16 +176,18 @@ final class AttendancePolicyV2Controller
                 if ($latest !== null && $effectiveDate <= (string) $latest['effective_from_local_date']) {
                     throw new DomainException('POLICY_VERSION_DATE_CONFLICT');
                 }
-                try {
-                    $j1Policy = $latest === null ? null : JourneyPairingService::selectV11Policy($latest);
-                } catch (InvalidArgumentException $exception) {
-                    if ($exception->getMessage() === 'J1_POLICY_SCHEMA_UNAVAILABLE') {
-                        throw new DomainException('J1_POLICY_SCHEMA_UNAVAILABLE');
+                if ($j1Explicit) {
+                    $j1Policy = ['early_entry_minutes' => $j1Input['early_entry_allowed_minutes'],
+                        'repeat_minutes' => $j1Input['duplicate_punch_window_minutes'],
+                        'exit_priority_minutes' => $j1Input['exit_priority_window_minutes']];
+                } else {
+                    try {
+                        $j1Policy = $latest === null ? null : JourneyPairingService::selectV11Policy($latest);
+                    } catch (InvalidArgumentException $exception) {
+                        if ($exception->getMessage() === 'J1_POLICY_SCHEMA_UNAVAILABLE') throw new DomainException('J1_POLICY_SCHEMA_UNAVAILABLE');
+                        throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
                     }
-                    throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
-                }
-                if ($j1Policy === null) {
-                    throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
+                    if ($j1Policy === null) throw new DomainException('J1_POLICY_PARAMETERS_UNAVAILABLE');
                 }
                 $policyVersion = $latest === null ? 1 : ((int) $latest['policy_version'] + 1);
                 if ($policyVersion < 1) throw new RuntimeException('POLICY_VERSION_OVERFLOW');

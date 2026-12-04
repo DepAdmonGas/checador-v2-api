@@ -34,6 +34,7 @@ $managerA = 991201;
 $managerB = 991202;
 $noPermissionActor = 991203;
 $managerC = 991204;
+$director = 991205;
 $db->query("INSERT INTO tb_estaciones(id,numlista,nombre,estatus) VALUES($physicalA,$numlistaA,'T11 Station A',0),($physicalB,$numlistaB,'T11 Station B',0),($physicalC,$numlistaC,'T11 Station C',0)");
 $db->query("INSERT INTO op_rh_localidades(numlista,localidad) VALUES($numlistaA,'T11 Workplace A'),($numlistaB,'T11 Workplace B'),($numlistaC,'T11 Workplace C')");
 $localityRows = $db->query("SELECT id,numlista FROM op_rh_localidades WHERE numlista IN ($numlistaA,$numlistaB,$numlistaC) ORDER BY numlista")->fetch_all(MYSQLI_ASSOC);
@@ -55,6 +56,7 @@ $users = [
     [$managerB, 't11_policy_manager_b', $physicalB, 6],
     [$noPermissionActor, 't11_policy_no_edit', $physicalA, 6],
     [$managerC, 't11_policy_manager_c', $physicalC, 6],
+    [$director, 't11_policy_director', $physicalA, 13],
 ];
 $userStmt = $db->prepare('INSERT INTO tb_usuarios(id,usuario,id_gas,id_puesto,estatus) VALUES(?,?,?,?,0)');
 foreach ($users as [$userId, $username, $home, $position]) {
@@ -69,7 +71,7 @@ $moduleStmt->execute();
 $moduleStmt->close();
 
 $grantStmt = $db->prepare("INSERT INTO op_rh_v2_permission_grants(permission_key,principal_type,principal_id,granted,active,reason,source_task) VALUES(?,'USER',?,1,1,'synthetic T11 HTTP policy test','T11_M11_POLICY_HTTP')");
-foreach ([$managerA, $managerB, $managerC] as $userId) {
+foreach ([$managerA, $managerB, $managerC, $director] as $userId) {
     foreach (['checador.configuracion.retardo_incidencias.editar', 'checador.configuracion.leer'] as $permission) {
         $grantStmt->bind_param('si', $permission, $userId);
         $grantStmt->execute();
@@ -301,6 +303,27 @@ $beforeNoJ1Source = (int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_attendance_
 $noJ1Source = $request('POST', $policyUri, ['workplace_id'=>$localityC,'effective_from_local_date'=>$effectiveA,'retardo_tolerance_minutes'=>10,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>60], $tokenC, 't11-no-valid-j1-source');
 $afterNoJ1Source = (int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_attendance_policy_versions WHERE workplace_id=$localityC")->fetch_assoc()['n'];
 $assert($reproduceOmission ? ($noJ1Source['status'] === 201 && $afterNoJ1Source === $beforeNoJ1Source + 1) : ($noJ1Source['status'] === 422 && ($noJ1Source['json']['error']['code'] ?? '') === 'J1_POLICY_PARAMETERS_UNAVAILABLE' && $afterNoJ1Source === $beforeNoJ1Source), $reproduceOmission ? 'baseline writer also creates an unusable version when the station has no J1 source' : 'M11 writer rejects a station with no valid same-station J1 source without appending an unusable version');
+$explicitDate=(new DateTimeImmutable($effectiveB))->modify('+3 days')->format('Y-m-d');
+$explicitBody=['workplace_id'=>$localityA,'effective_from_local_date'=>$explicitDate,'retardo_tolerance_minutes'=>12,'incidence_deadline_days'=>4,'possible_absence_threshold_minutes'=>55,'early_entry_allowed_minutes'=>3,'duplicate_punch_window_minutes'=>6,'exit_priority_window_minutes'=>80];
+$explicit=$request('POST',$policyUri,$explicitBody,$tokenA,'t11-explicit-j1');
+$assert($explicit['status']===201 && ($explicit['json']['data']['early_entry_allowed_minutes']??null)===3 && ($explicit['json']['data']['duplicate_punch_window_minutes']??null)===6 && ($explicit['json']['data']['exit_priority_window_minutes']??null)===80,'explicit J1 parameters are persisted and returned for station A');
+$explicitRead=$request('GET',$policyUri.'?workplace_id='.$localityA.'&effective_date='.rawurlencode($explicitDate),null,$tokenA);
+$assert($explicitRead['status']===200 && ($explicitRead['json']['data']['policy']['early_entry_allowed_minutes']??null)===3 && ($explicitRead['json']['data']['policy']['duplicate_punch_window_minutes']??null)===6 && ($explicitRead['json']['data']['policy']['exit_priority_window_minutes']??null)===80,'explicit J1 parameters survive the effective-date readback');
+$explicitRetry=$request('POST',$policyUri,$explicitBody,$tokenA,'t11-explicit-j1');
+$assert($explicitRetry['status']===200 && ($explicitRetry['json']['data']['idempotent_replay']??false)===true,'explicit J1 request replays idempotently');
+$conflictBody=$explicitBody;$conflictBody['early_entry_allowed_minutes']=4;
+$conflict=$request('POST',$policyUri,$conflictBody,$tokenA,'t11-explicit-j1');
+$assert($conflict['status']===409 && ($conflict['json']['error']['code']??'')==='IDEMPOTENCY_CONFLICT','changed J1 payload cannot reuse the same key');
+foreach ([['early_entry_allowed_minutes',11],['duplicate_punch_window_minutes',0],['exit_priority_window_minutes',121]] as [$field,$value]) {
+    $bad=$explicitBody;$bad[$field]=$value;$response=$request('POST',$policyUri,$bad,$tokenA,'t11-invalid-'.$field);
+    $assert($response['status']===400,'out-of-range '.$field.' is rejected');
+}
+$partial=$explicitBody;unset($partial['duplicate_punch_window_minutes']);
+$partialResponse=$request('POST',$policyUri,$partial,$tokenA,'t11-partial-j1');
+$assert($partialResponse['status']===400,'partial J1 parameter set is rejected');
+$directorBody=['workplace_id'=>$localityB,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>9,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>46,'early_entry_allowed_minutes'=>2,'duplicate_punch_window_minutes'=>4,'exit_priority_window_minutes'=>90];
+$directorResponse=$request('POST',$policyUri,$directorBody,$jwt($director),'t11-director-station-b');
+$assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director,'authorized Direccion actor writes a supported station using its own grant and scope');
 $db->close();
 
 echo 'T11_ASSERTIONS=' . $assertions . PHP_EOL;

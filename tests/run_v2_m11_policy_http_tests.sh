@@ -75,7 +75,7 @@ mariadb --no-defaults --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" chec
 HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
-export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV=dev CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT"
+export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT"
 export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1
 export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
