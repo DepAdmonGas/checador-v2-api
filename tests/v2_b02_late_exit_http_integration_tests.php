@@ -135,13 +135,39 @@ try {
     $exitHttp=$http($exitServer['base'].'/api/v2/punch-events','POST',$exitBody,$headers);
     $exit=$db->query("SELECT * FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($exitUuid)."'")->fetch_assoc();
     $b02Check($exitHttp['status']===201&&($exitHttp['json']['status']??null)==='ACCEPTED'&&$exit&&$exit['source_timestamp_raw']===$exitDate.' 07:45:00'&&$exit['metodo_captura']==='BIOMETRIC'&&$exit['processing_status']==='RECEIVED'&&in_array($exit['validation_flags'],['','[]'],true),'real Device Auth HTTP ingestion accepts the biometric exit and preserves the source time');
+
+    // This additional B02 proof supplies sufficient, continuous synthetic
+    // telemetry through the late exit so the canonical batch can demonstrate
+    // Level 2 VERIFIED and a real J2 calculation. The earlier open-window
+    // assertion intentionally ran before these observations existed.
+    $evidenceStart=(new DateTimeImmutable($workDate.' 19:30:00',new DateTimeZone('UTC')))->modify('-4 hours');
+    $evidenceEnd=new DateTimeImmutable((string)$exit['ocurrido_at_utc'],new DateTimeZone('UTC'));
+    $healthyTelemetry=['application_running'=>true,'sdk_initialized'=>true,'sensor_connected'=>true,'capture_thread_alive'=>true,'queue_writable'=>true];
+    $telemetryService=new Level2ServerService();$telemetrySequence=0;$telemetryRecorded=0;
+    for($observation=$evidenceStart;$observation<$evidenceEnd;$observation=$observation->modify('+840 seconds')) {
+        $rawObservation=$observation->format('Y-m-d H:i:s');
+        $telemetryResult=$telemetryService->registrarTelemetria($db,$device,$generation,++$telemetrySequence,$rawObservation,100,'CONNECTED','SYNCED',$healthyTelemetry,$rawObservation);
+        if(empty($telemetryResult['success']))throw new RuntimeException('B02_SYNTHETIC_TELEMETRY_INSERT_FAILED '.json_encode(['sequence'=>$telemetrySequence,'status'=>$telemetryResult['status']??null]));
+        $telemetryRecorded++;
+    }
+    $endObservation=$evidenceEnd->format('Y-m-d H:i:s');
+    if($telemetrySequence===0||$endObservation!==$evidenceStart->format('Y-m-d H:i:s')) {
+        $telemetryResult=$telemetryService->registrarTelemetria($db,$device,$generation,++$telemetrySequence,$endObservation,100,'CONNECTED','SYNCED',$healthyTelemetry,$endObservation);
+        if(empty($telemetryResult['success']))throw new RuntimeException('B02_SYNTHETIC_TELEMETRY_END_INSERT_FAILED '.json_encode(['sequence'=>$telemetrySequence,'status'=>$telemetryResult['status']??null]));
+        $telemetryRecorded++;
+    }
+    $b02Check($telemetryRecorded>0,'canonical Level 2 service records continuous healthy telemetry over the complete evidence window');
     $finalBatch=$runBatchAt($exitDate.' 07:45:15');
     $finalPair=$db->query("SELECT p.id,p.revision_numero,p.estado_pareo,p.estado_completitud_l2,s.id_marcacion_entrada,s.id_marcacion_salida,s.estado_segmento FROM op_rh_v2_pareos_jornada p JOIN op_rh_v2_pareos_segmentos s ON s.id_pareo_jornada=p.id WHERE p.id_jornada_programada=$shiftId ORDER BY p.revision_numero DESC,s.ordinal_segmento LIMIT 1")->fetch_assoc();
-    $j2=$db->query("SELECT id,estado_calculo,id_pareo_jornada FROM op_rh_v2_calculos_jornada WHERE id_jornada_programada=$shiftId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+    $j2=$db->query("SELECT id,estado_calculo,id_pareo_jornada,segundos_programados_totales,segundos_trabajados_totales FROM op_rh_v2_calculos_jornada WHERE id_jornada_programada=$shiftId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+    $level2Readback=$db->query("SELECT evaluation_ref,window_from_utc,window_to_utc,delivery_completeness,operational_coverage,time_window_attribution,window_level2_status FROM op_rh_v2_level2_window_evaluations WHERE id_estacion=$physical AND window_from_utc<='".$db->real_escape_string($evidenceStart->format('Y-m-d H:i:s'))."' AND window_to_utc>='".$db->real_escape_string($endObservation)."' ORDER BY id DESC LIMIT 1")->fetch_assoc();
+    $workedSegment=$j2?(int)$db->query("SELECT segundos_trabajados FROM op_rh_v2_calculos_segmentos WHERE id_calculo_jornada=".(int)$j2['id']." AND ordinal_segmento=1")->fetch_assoc()['segundos_trabajados']:null;
     $nextShiftCount=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_jornadas_programadas WHERE id_personal=$workerId AND id_estacion=$workplace AND fecha_jornada_local='$exitDate'")->fetch_assoc()['n'];
-    $b02Check(($finalBatch['batch']['status']??null)==='EXECUTED'&&$finalPair&&(int)$finalPair['id_marcacion_entrada']===$entryId&&(int)$finalPair['id_marcacion_salida']===(int)$exit['id']&&$finalPair['estado_segmento']==='EXACT_PAIR'&&$j2&&(int)$j2['id_pareo_jornada']===(int)$finalPair['id']&&$nextShiftCount===0,'J1 links the physical late exit to the prior date and J2 references that J1 revision without a next-date shift');
+    $b02Check(($finalBatch['batch']['status']??null)==='EXECUTED'&&$finalPair&&(int)$finalPair['id_marcacion_entrada']===$entryId&&(int)$finalPair['id_marcacion_salida']===(int)$exit['id']&&$finalPair['estado_segmento']==='EXACT_PAIR'&&$j2&&$j2['estado_calculo']==='CALCULATED'&&(int)$j2['id_pareo_jornada']===(int)$finalPair['id']&&$nextShiftCount===0,'J1 links the physical late exit to the prior date and J2 calculates against that revision without a next-date shift');
+    $b02Check(($level2Readback['window_level2_status']??null)==='VERIFIED'&&($level2Readback['delivery_completeness']??null)==='VERIFIED'&&($level2Readback['operational_coverage']??null)==='VERIFIED'&&($level2Readback['time_window_attribution']??null)==='VERIFIED'&&($finalPair['estado_completitud_l2']??null)==='VERIFIED','canonical Level 2 verifies delivery, operational coverage, time attribution and the prior-date J1 pairing from sufficient telemetry');
+    $b02Check($j2&&$j2['segundos_trabajados_totales']!==null&&$workedSegment!==null&&(int)$j2['segundos_trabajados_totales']===(int)$workedSegment&&$workedSegment>0,'J2 persisted worked seconds from its existing segment calculation');
     $replay=$http($exitServer['base'].'/api/v2/punch-events','POST',$exitBody,$headers);
     $replayCount=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($exitUuid)."'")->fetch_assoc()['n'];
     $b02Check($replay['status']===200&&($replay['json']['status']??null)==='ALREADY_RECEIVED'&&$replayCount===1,'same exit UUID replay is idempotent');
-    echo 'B02_READBACK='.json_encode(['work_date'=>$workDate,'shift_id'=>$shiftId,'entry'=>$entry,'open_j1'=>$openPair,'level2_status'=>$openPair['estado_completitud_l2'],'exit_gate'=>$exitGate['json']['data'],'exit'=>$exit,'final_j1'=>$finalPair,'j2'=>$j2,'next_date_shift_count'=>$nextShiftCount,'replay_http'=>$replay['status'],'replay_count'=>$replayCount],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE).PHP_EOL;
+    echo 'B02_READBACK='.json_encode(['work_date'=>$workDate,'shift_id'=>$shiftId,'entry'=>$entry,'open_j1'=>$openPair,'open_level2_status'=>$openPair['estado_completitud_l2'],'exit_gate'=>$exitGate['json']['data'],'exit'=>$exit,'telemetry_rows'=>$telemetryRecorded,'level2'=>$level2Readback,'final_j1'=>$finalPair,'j2'=>$j2,'worked_segment_seconds'=>$workedSegment,'next_date_shift_count'=>$nextShiftCount,'replay_http'=>$replay['status'],'replay_count'=>$replayCount],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE).PHP_EOL;
 } finally { proc_terminate($exitServer['proc']);proc_close($exitServer['proc']); }
