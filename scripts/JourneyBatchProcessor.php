@@ -1,6 +1,14 @@
 <?php
 declare(strict_types=1);
 
+final class JourneyBatchPreflightBlocked extends RuntimeException
+{
+    public function __construct(public readonly array $diagnostic)
+    {
+        parent::__construct('BATCH_PREFLIGHT_BLOCKED');
+    }
+}
+
 /** Bounded, repeating reconciliation of scheduled journey identities. No domain writes here. */
 final class JourneyBatchProcessor
 {
@@ -66,6 +74,12 @@ final class JourneyBatchProcessor
                 $code=$e->getMessage();
                 $safe=preg_match('/\A(?:J1_[A-Z0-9_]+|JOURNEY_EXECUTION_[A-Z0-9_]+|BATCH_[A-Z0-9_]+|WORKPLACE_TIMEZONE_UNRESOLVED)\z/D',$code);
                 $result=['status'=>'RETRY_NEXT_CYCLE','reason'=>$safe?$code:'EVALUATION_UNAVAILABLE'];
+                for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+                    if ($cause instanceof JourneyBatchPreflightBlocked) {
+                        $result['preflight'] = $cause->diagnostic;
+                        break;
+                    }
+                }
             }
             $results[]=['scope'=>$scope]+$result;
         }
@@ -82,12 +96,21 @@ final class JourneyBatchProcessor
         return ['status'=>'READY','reason'=>$p['reason'],'fingerprint'=>$p['fingerprint']];
     }
 
+    private static function diagnosticCode(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/\A[A-Z][A-Z0-9_]{0,95}\z/D', $value) === 1;
+    }
+
     /** Called while the shared worker lock is held, before any Level 2 or J1 write. */
     public static function requireExecutablePreview(array $preview): array
     {
         $decision = self::decision($preview);
         if (!in_array($decision['status'], ['READY', 'UP_TO_DATE'], true)) {
-            throw new RuntimeException('BATCH_PREFLIGHT_BLOCKED');
+            $codes = array_filter((array)($decision['blockers'] ?? []), self::diagnosticCode(...));
+            throw new JourneyBatchPreflightBlocked([
+                'reason' => self::diagnosticCode($decision['reason'] ?? null) ? $decision['reason'] : 'UNKNOWN_PLAN_REASON',
+                'blockers' => array_values($codes),
+            ]);
         }
         return $decision;
     }

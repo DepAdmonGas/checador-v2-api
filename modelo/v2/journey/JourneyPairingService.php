@@ -37,7 +37,7 @@ class JourneyPairingService
     public static function v11Closure(DateTimeImmutable $now, DateTimeImmutable $start, DateTimeImmutable $end, int $station, ?array $evidence, bool $conflict): bool
     {
         if ($station < 1 || $end <= $start || $conflict || $now < $end || $evidence === null) return false;
-        if (($evidence['window_level2_status'] ?? null) !== 'VERIFIED' || (int)($evidence['id_estacion'] ?? 0) !== $station) return false;
+        if ((($evidence['window_level2_status'] ?? null) !== 'VERIFIED' && !is_array($evidence['positive_delivery_evidence'] ?? null)) || (int)($evidence['id_estacion'] ?? 0) !== $station) return false;
         $parse = static function ($value): ?DateTimeImmutable {
             if (!is_string($value)) return null;
             $d = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, new DateTimeZone('UTC'));
@@ -350,7 +350,7 @@ class JourneyPairingService
                 if (!$this->db->commit()) throw new RuntimeException('J1_PERSISTENCE_FAILED');
                 return $existing;
             }
-            return $this->persistScheduledResult($shift,$plan['pairing_results'],$plan['pairing_results']['overall_status'],$plan['level2_status'],$plan['fingerprint'],$plan['algorithm_version']);
+            return $this->persistScheduledResult($shift,$plan['pairing_results'],$plan['pairing_results']['overall_status'],$plan['level2_status'],$plan['fingerprint'],$plan['algorithm_version'],$plan['level2_row_id']);
         } catch (Throwable $ex) {
             $this->db->rollback();
             throw $ex;
@@ -358,7 +358,7 @@ class JourneyPairingService
     }
 
     /** Single existing writer for both algorithms. Caller owns transaction and worker lock. */
-    private function persistScheduledResult(array $shift, array $pairingResults, string $overallStatus, string $l2Status, string $fingerprint, string $algorithmVersion): array
+    private function persistScheduledResult(array $shift, array $pairingResults, string $overallStatus, string $l2Status, string $fingerprint, string $algorithmVersion, ?int $level2EvaluationId = null): array
     {
         $scheduledShiftId=(int)$shift['id']; $workerId=(int)$shift['id_personal'];
         $stationId=(int)$shift['id_estacion']; $workDate=(string)$shift['fecha_jornada_local'];
@@ -371,23 +371,13 @@ class JourneyPairingService
         $nextRevision = (int)($revRes->fetch_assoc()['next_rev'] ?? 1);
 
         // Insert Header
-        $hStmt = $this->db->prepare(
-            "INSERT INTO op_rh_v2_pareos_jornada
-                (id_jornada_programada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo, estado_completitud_l2, estado_pareo, fingerprint_ejecucion, creado_at_utc)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())"
-        );
-        $hStmt->bind_param(
-            'iiisissss',
-            $scheduledShiftId,
-            $workerId,
-            $stationId,
-            $workDate,
-            $nextRevision,
-            $algorithmVersion,
-            $l2Status,
-            $overallStatus,
-            $fingerprint
-        );
+        if ($level2EvaluationId !== null) {
+            $hStmt = $this->db->prepare('INSERT INTO op_rh_v2_pareos_jornada (id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,id_level2_window_evaluation,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
+            $hStmt->bind_param('iiisissssi', $scheduledShiftId,$workerId,$stationId,$workDate,$nextRevision,$algorithmVersion,$l2Status,$overallStatus,$fingerprint,$level2EvaluationId);
+        } else {
+            $hStmt = $this->db->prepare('INSERT INTO op_rh_v2_pareos_jornada (id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
+            $hStmt->bind_param('iiisissss', $scheduledShiftId,$workerId,$stationId,$workDate,$nextRevision,$algorithmVersion,$l2Status,$overallStatus,$fingerprint);
+        }
         if (!$hStmt->execute()) throw new RuntimeException("J1_PERSISTENCE_FAILED");
         $headerId = (int)$this->db->insert_id;
 

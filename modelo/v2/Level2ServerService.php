@@ -727,6 +727,152 @@ class Level2ServerService {
         return $acceptedThrough;
     }
 
+    /** Evaluate immutable telemetry in sequence order, including late arrivals. */
+    private function captureFrontierEvidence($db, int $deviceId, string $generation, string $windowEnd, int $acceptedThrough, int $maxDrift): array {
+        $stmt = $db->prepare('SELECT id, telemetry_sequence, observado_at_utc, server_received_at_utc, clock_status, payload_json FROM op_rh_v2_dispositivo_telemetria WHERE id_dispositivo = ? AND device_generation = ? ORDER BY telemetry_sequence');
+        if (!$stmt) throw new RuntimeException('LEVEL2_FRONTIER_QUERY_FAILED');
+        $stmt->bind_param('is', $deviceId, $generation);
+        $stmt->execute();
+        $rows = $stmt->get_result();
+        $last = null;
+        $selected = null;
+        $conflict = false;
+        while ($row = $rows->fetch_assoc()) {
+            $payload = json_decode((string)$row['payload_json'], true);
+            if (!is_array($payload) || !array_key_exists('captured_through_sequence', $payload)) continue;
+            $value = $payload['captured_through_sequence'];
+            if (!is_int($value) || $value < 0 || ($last !== null && $value < $last)) {
+                $conflict = true;
+                continue;
+            }
+            $last = $value;
+            $observed = strtotime((string)$row['observado_at_utc'].' UTC');
+            $received = strtotime((string)$row['server_received_at_utc'].' UTC');
+            if ($observed !== false && $received !== false && $observed >= strtotime($windowEnd.' UTC')
+                && $observed <= $received && $received <= time() && $received - $observed <= $maxDrift
+                && strtoupper(trim((string)$row['clock_status'])) === 'SYNCED') {
+                $selected = ['telemetry_id' => (int)$row['id'], 'telemetry_sequence' => (int)$row['telemetry_sequence'],
+                    'observed_at_utc' => $row['observado_at_utc'], 'received_at_utc' => $row['server_received_at_utc'],
+                    'captured_through_sequence' => $value, 'delivery_evidence' => $payload['delivery_evidence'] ?? null];
+            }
+        }
+        $stmt->close();
+        $status = $conflict || $selected === null ? 'UNKNOWN' : ($acceptedThrough < $selected['captured_through_sequence'] ? 'INCOMPLETE' : 'VERIFIED');
+        if ($status === 'VERIFIED') {
+            $boundary = $selected['captured_through_sequence'];
+            $events = $db->prepare('SELECT m.source_timestamp_raw, m.effective_timezone, m.ocurrido_at_utc FROM op_rh_v2_marcaciones_nivel2_metadata l JOIN op_rh_v2_marcaciones_crudas m ON m.id=l.id_raw_punch WHERE l.id_dispositivo=? AND l.device_generation=? AND l.es_governado_nivel2=1 AND l.device_sequence>?');
+            if (!$events) throw new RuntimeException('LEVEL2_FRONTIER_EVENTS_QUERY_FAILED');
+            $events->bind_param('isi', $deviceId, $generation, $boundary);
+            $events->execute();
+            $result = $events->get_result();
+            while ($event = $result->fetch_assoc()) {
+                try {
+                    $zone = trim((string)$event['effective_timezone']);
+                    $raw = trim((string)$event['source_timestamp_raw']);
+                    if ($zone === '' || $raw === '') throw new RuntimeException('INVALID_SOURCE_TIME');
+                    $projected = (new DateTimeImmutable($raw, new DateTimeZone($zone)))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+                    if ($projected !== $event['ocurrido_at_utc'] || $projected <= $windowEnd) $status = 'UNKNOWN';
+                } catch (Throwable $e) {
+                    $status = 'UNKNOWN';
+                }
+            }
+            $events->close();
+        }
+        $auditEvidence = 'UNAVAILABLE';
+        try {
+            $audit = $db->prepare("SELECT payload_json FROM op_rh_v2_marcaciones_intentos_auditoria WHERE id_dispositivo=? AND rejection_reason='SEQUENCE_COLLISION' ORDER BY id");
+            $audit->bind_param('i', $deviceId);
+            $audit->execute();
+            $auditRows = $audit->get_result();
+            $conflictCount = 0;
+            while ($row = $auditRows->fetch_assoc()) {
+                $data = json_decode((string)$row['payload_json'], true);
+                if (!is_array($data) || !isset($data['device_generation'], $data['device_sequence']) || !is_int($data['device_sequence'])) {
+                    $conflictCount++;
+                } elseif ($data['device_generation'] === $generation) {
+                    $outside = false;
+                    try {
+                        $raw = $data['source_timestamp'] ?? null;
+                        $acceptedUuid = $data['accepted_event_uuid'] ?? null;
+                        if (!is_string($raw) || !preg_match('/(?:Z|[+-]\\d{2}:\\d{2})$/D', $raw) || !is_string($acceptedUuid)) throw new RuntimeException('UNVERIFIED_CONFLICT_TIME');
+                        $incomingUtc = (new DateTimeImmutable($raw))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+                        $q = $db->prepare('SELECT m.source_timestamp_raw,m.effective_timezone,m.ocurrido_at_utc FROM op_rh_v2_marcaciones_nivel2_metadata l JOIN op_rh_v2_marcaciones_crudas m ON m.id=l.id_raw_punch WHERE l.id_dispositivo=? AND l.device_generation=? AND l.device_sequence=? AND m.event_uuid=? LIMIT 1');
+                        $sequence = $data['device_sequence'];
+                        $q->bind_param('isis',$deviceId,$generation,$sequence,$acceptedUuid); $q->execute(); $accepted=$q->get_result()->fetch_assoc(); $q->close();
+                        if (!$accepted || empty($accepted['effective_timezone']) || empty($accepted['source_timestamp_raw'])) throw new RuntimeException('UNVERIFIED_ACCEPTED_TIME');
+                        $acceptedUtc=(new DateTimeImmutable($accepted['source_timestamp_raw'],new DateTimeZone($accepted['effective_timezone'])))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+                        $outside=$acceptedUtc === $accepted['ocurrido_at_utc'] && $acceptedUtc > $windowEnd && $incomingUtc > $windowEnd;
+                    } catch (Throwable $e) { $outside=false; }
+                    if (!$outside) $conflictCount++;
+                }
+            }
+            $audit->close();
+            $auditEvidence = $conflictCount > 0 ? 'CONFLICT_PRESENT' : 'NO_RECORDED_CONFLICT';
+        } catch (Throwable $e) {
+            $auditEvidence = 'UNAVAILABLE';
+        }
+        if ($selected !== null) {
+            $proof = $selected['delivery_evidence'];
+            $boundary = $selected['captured_through_sequence'];
+            $entriesValid = true;
+            $seen = [];
+            $seenUuids = [];
+            $acked = is_array($proof) ? ($proof['acked_through_sequence'] ?? null) : null;
+            $entries = is_array($proof) ? ($proof['unresolved'] ?? null) : null;
+            if (is_array($entries) && array_is_list($entries) && count($entries) <= 256 && is_int($acked)) {
+                foreach ($entries as $entry) {
+                    if (!is_array($entry) || array_is_list($entry) || count($entry) !== 4
+                        || !is_int($entry['device_sequence'] ?? null) || $entry['device_sequence'] < 1 || $entry['device_sequence'] > $boundary
+                        || !is_string($entry['event_uuid'] ?? null) || trim($entry['event_uuid']) !== $entry['event_uuid']
+                        || $entry['event_uuid'] === '' || mb_strlen($entry['event_uuid'], 'UTF-8') > 64
+                        || !in_array($entry['state'] ?? null, ['PENDING','REJECTED','CONFLICT'], true) || ($entry['ack'] ?? null) !== 'NONE'
+                        || ($entry['device_sequence'] <= $acked && $entry['state'] !== 'CONFLICT')) {
+                        $entriesValid = false; break;
+                    }
+                    $key = $entry['device_sequence'].'|'.$entry['event_uuid'];
+                    if (isset($seen[$key]) || isset($seenUuids[$entry['event_uuid']])) { $entriesValid = false; break; }
+                    $seen[$key] = true;
+                    $seenUuids[$entry['event_uuid']] = true;
+                    if ($entry['device_sequence'] <= $acked) {
+                        $q = $db->prepare('SELECT m.event_uuid FROM op_rh_v2_marcaciones_nivel2_metadata l JOIN op_rh_v2_marcaciones_crudas m ON m.id=l.id_raw_punch WHERE l.id_dispositivo=? AND l.device_generation=? AND l.device_sequence=? LIMIT 1');
+                        $sequence = $entry['device_sequence'];
+                        $q->bind_param('isi', $deviceId, $generation, $sequence); $q->execute();
+                        $accepted = $q->get_result()->fetch_assoc(); $q->close();
+                        if (!$accepted || $accepted['event_uuid'] === $entry['event_uuid']) { $entriesValid = false; break; }
+                    }
+                }
+            } else $entriesValid = false;
+            if (!is_array($proof) || array_is_list($proof) || count($proof) !== 4
+                || ($proof['version'] ?? null) !== 1 || !is_int($acked) || $acked < 0 || $acked > $boundary
+                || !is_string($proof['accepted_manifest_sha256'] ?? null)
+                || !preg_match('/\\A[0-9a-f]{64}\\z/D', $proof['accepted_manifest_sha256'])
+                || !isset($proof['unresolved']) || !is_array($proof['unresolved']) || !array_is_list($proof['unresolved'])
+                || count($proof['unresolved']) > 256 || !$entriesValid || $auditEvidence !== 'NO_RECORDED_CONFLICT') {
+                $status = 'UNKNOWN';
+            } elseif ($proof['unresolved'] !== []) {
+                $status = 'INCOMPLETE';
+            } elseif ($acked !== $boundary) {
+                $status = 'UNKNOWN';
+            } elseif ($status === 'VERIFIED') {
+                $manifest = hash_init('sha256');
+                $q = $db->prepare('SELECT l.device_sequence, m.event_uuid FROM op_rh_v2_marcaciones_nivel2_metadata l JOIN op_rh_v2_marcaciones_crudas m ON m.id=l.id_raw_punch WHERE l.id_dispositivo=? AND l.device_generation=? AND l.es_governado_nivel2=1 AND l.device_sequence<=? ORDER BY l.device_sequence');
+                if (!$q) throw new RuntimeException('LEVEL2_FRONTIER_MANIFEST_QUERY_FAILED');
+                $q->bind_param('isi', $deviceId, $generation, $boundary);
+                $q->execute(); $result = $q->get_result(); $expected = 1;
+                while ($event = $result->fetch_assoc()) {
+                    if ((int)$event['device_sequence'] !== $expected) { $status = 'INCOMPLETE'; break; }
+                    hash_update($manifest, $expected.':'.$event['event_uuid']."\n");
+                    $expected++;
+                }
+                $q->close();
+                if ($expected !== $boundary + 1 || !hash_equals($proof['accepted_manifest_sha256'], hash_final($manifest))) $status = 'UNKNOWN';
+            }
+        }
+        return ['device_id' => $deviceId, 'device_generation' => $generation, 'accepted_through_sequence' => $acceptedThrough,
+            'frontier' => $selected, 'monotonicity_conflict' => $conflict, 'status' => $status,
+            'conflict_evidence' => $auditEvidence];
+    }
+
     // 5. Ingesta y Consulta de Telemetría Operativa
     private function normalizarPayloadTelemetria(array $payload): array {
         $normalizar = static function ($value) use (&$normalizar) {
@@ -748,6 +894,10 @@ class Level2ServerService {
     }
 
     public function registrarTelemetria($conexion, int $idDispositivo, string $deviceGeneration, int $telemetrySequence, string $observationRaw, ?int $batteryLevel, ?string $networkStatus, ?string $clockStatus, array $payloadJson, ?string $serverReceivedAtUtc = null): array {
+        if (array_key_exists('captured_through_sequence', $payloadJson)
+            && (!is_int($payloadJson['captured_through_sequence']) || $payloadJson['captured_through_sequence'] < 0)) {
+            return ['success' => false, 'code' => 400, 'status' => 'BAD_REQUEST', 'error' => 'La frontera de captura debe ser un entero no negativo.'];
+        }
         if ($telemetrySequence < 1 || trim($observationRaw) === '') {
             return ['success' => false, 'code' => 400, 'status' => 'BAD_REQUEST', 'error' => 'La secuencia de telemetría debe iniciar en 1 y observation_timestamp es obligatorio.'];
         }
@@ -954,6 +1104,7 @@ class Level2ServerService {
         $deliveryCompleteness = 'VERIFIED';
         $operationalCoverage = 'VERIFIED';
         $timeWindowAttribution = 'VERIFIED';
+        $captureFrontiers = [];
 
         // C. Evaluar Delivery Completeness & Telemetry para cada dispositivo relevante
         foreach ($generaciones as $rel) {
@@ -970,6 +1121,9 @@ class Level2ServerService {
             $maxSeq = (int)($seqRow['max_seq'] ?? 0);
             $totalCount = (int)($seqRow['total_count'] ?? 0);
             $acceptedThrough = $this->calcularAcceptedThrough($conexion, $dispId, $gen);
+
+            $frontier = $this->captureFrontierEvidence($conexion, (int)$dispId, (string)$gen, $toUtc, $acceptedThrough, (int)$policy['max_clock_drift_seconds']);
+            $captureFrontiers[] = $frontier;
 
             if ($maxSeq > 0 && ($acceptedThrough < $maxSeq || $totalCount !== $maxSeq)) {
                 $deliveryCompleteness = 'INCOMPLETE';
@@ -1095,6 +1249,7 @@ class Level2ServerService {
             'coverage_policy_parameters' => $policySnapshot,
             'relevant_device_generations' => $relevantes,
             'source_timestamp_attribution' => $sourceTimestampEvidence,
+            'capture_frontiers' => $captureFrontiers,
             'delivery_completeness' => $deliveryCompleteness,
             'operational_coverage' => $operationalCoverage,
             'time_window_attribution' => $timeWindowAttribution,

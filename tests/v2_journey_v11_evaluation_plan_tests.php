@@ -33,6 +33,12 @@ $d2=$diagnostic($day,[...$events,$punch(4,"$date 20:30:00")],$policy);$check($pl
 $d2=$diagnostic($day,$events,array_replace($policy,['repeat_minutes'=>4]));$check($plan['fingerprint']!==$build($d2)['fingerprint'],'effective parameters change hash');
 $d2=$diagnostic($day,$events,$policy,true);$p2=$build($d2);$check($p2['closed']&&$p2['pairing_results']['overall_status']==='EXACT_PAIR'&&$p2['fingerprint']!==$plan['fingerprint'],'coverage and closure change result and hash');
 $d2['journey_previews'][$key]['level2_evidence']['evaluation_ref']='random_ref2';$check($p2['fingerprint']===$build($d2)['fingerprint'],'random reference alone does not force new revision');
+$positive=$diagnostic($day,[$events[0],$events[1]],$policy,true);
+$positive['journey_previews'][$key]['level2_evidence']=['id_estacion'=>1,'window_from_utc'=>'2026-11-27 09:00:00','window_to_utc'=>'2026-11-28 01:00:00','window_level2_status'=>'INCOMPLETE','level2_row_id'=>8,'positive_delivery_evidence'=>['capture_frontiers'=>[['status'=>'VERIFIED']]]];
+$positivePlan=$build($positive);
+$check($positivePlan['pairing_results']['overall_status']==='EXACT_PAIR' && $positivePlan['level2_status']==='INCOMPLETE' && $positivePlan['level2_row_id']===8,'positive pairing preserves incomplete coverage and binds evaluation');
+$positive['journey_previews'][$key]['level2_evidence']['level2_row_id']=9;
+$check($build($positive)['fingerprint']===$positivePlan['fingerprint'],'random evaluation row id excluded from fingerprint');
 $latest=['id'=>12,'revision_numero'=>2,'version_algoritmo'=>'v2.5-p1-v11','fingerprint_ejecucion'=>$plan['fingerprint']];
 $check($build($d,[],$latest)['reason']==='P2_MISSING_OR_STALE','P1 recovery when P2 missing');
 $check($build($d,[],$latest,['id_pareo_jornada'=>11])['reason']==='P2_MISSING_OR_STALE','P2 points to older P1');

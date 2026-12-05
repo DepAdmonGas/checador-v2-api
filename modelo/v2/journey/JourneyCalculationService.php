@@ -14,6 +14,7 @@ declare(strict_types=1);
 namespace modelo\v2\journey;
 
 require_once __DIR__ . '/JourneyMariaDbLock.php';
+require_once __DIR__ . '/JourneyV11OperationalContext.php';
 
 use mysqli;
 use RuntimeException;
@@ -132,7 +133,9 @@ class JourneyCalculationService {
         $segundosTrabajadosTotales = null;
         $segundosFueraHorarioCandidatosTotales = 0;
 
-        if ($p1Completeness === 'PENDING_SYNC_COMPLETION' || $p1Estado === 'PENDING_SYNC_COMPLETION') {
+        $positiveEvidence = $p1Completeness !== 'VERIFIED' && $p1Estado === 'EXACT_PAIR'
+            && \JourneyV11OperationalContext::linkedPositiveEvidence($this->db, $pairingHeaderId);
+        if (($p1Completeness !== 'VERIFIED' && !$positiveEvidence) || $p1Estado === 'PENDING_SYNC_COMPLETION') {
             $estadoCalculo = 'PENDING_SYNC';
         } elseif ($p1Estado === 'AMBIGUOUS_PAIRING') {
             $estadoCalculo = 'AMBIGUOUS';

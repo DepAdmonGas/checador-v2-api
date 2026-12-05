@@ -241,6 +241,71 @@ function journeyBatchLevel2ReadOnly(mysqli $db,int $worker,int $workplace,string
     return ['window_level2_status'=>JourneyBatchProcessor::level2Status($row),'delivery_completeness'=>$row['delivery_completeness']??'UNKNOWN','operational_coverage'=>$row['operational_coverage']??'UNKNOWN','time_window_attribution'=>$row['time_window_attribution']??'UNKNOWN','evaluation_ref'=>$row['evaluation_ref']??null,'physical_station'=>$scope['physical_station'],'from_utc'=>$scope['from_utc'],'to_utc'=>$scope['to_utc'],'persisted'=>true];
 }
 
+/**
+ * Return the newest server receipt for frontier, generation or durable audit
+ * evidence recorded after the evaluated technical window. Only devices and
+ * generations already in the window's authoritative scope are considered.
+ * The timestamp is a reevaluation trigger; Level 2 still validates the actual
+ * evidence and decides whether it changes delivery/coverage.
+ */
+function journeyBatchPostWindowEvidenceReceived(mysqli $db,array $relevantGenerations,?array $latest,string $windowFromUtc,string $windowToUtc): ?string {
+    if ($latest===null||!is_string($latest['evaluated_at_utc']??null)) return null;
+    $evaluatedAt=(string)$latest['evaluated_at_utc'];
+    $canonical=json_decode((string)($latest['canonical_evidence_json']??''),true);
+    $priorFrontiers=is_array($canonical)?($canonical['capture_frontiers']??[]):[];
+    $received=[];
+    foreach (($relevantGenerations['generations']??[]) as $generation) {
+        $device=(int)($generation['id_dispositivo']??0);
+        $name=$generation['device_generation']??null;
+        if ($device<1||!is_string($name)||$name==='') continue;
+        $candidate=journeyBatchRows($db,"SELECT telemetry_sequence,server_received_at_utc,observado_at_utc,payload_json
+            FROM op_rh_v2_dispositivo_telemetria
+            WHERE id_dispositivo=? AND device_generation=? AND observado_at_utc>? AND server_received_at_utc>=?
+              AND JSON_VALID(payload_json)=1
+              AND JSON_EXTRACT(payload_json,'$.captured_through_sequence') IS NOT NULL
+            ORDER BY telemetry_sequence DESC LIMIT 1",'isss',[$device,$name,$windowToUtc,$evaluatedAt])[0]??null;
+        if ($candidate!==null) {
+            $payload=json_decode((string)$candidate['payload_json'],true);
+            $prior=null;
+            foreach ($priorFrontiers as $item) {
+                if ((int)($item['device_id']??0)===$device && (string)($item['device_generation']??'')===$name) { $prior=$item; break; }
+            }
+            $oldSelected=is_array($prior['frontier']??null)?$prior['frontier']:null;
+            $newSignature=json_encode([$payload['captured_through_sequence']??null,$payload['delivery_evidence']??null],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+            $oldSignature=$oldSelected===null?null:json_encode([$oldSelected['captured_through_sequence']??null,$oldSelected['delivery_evidence']??null],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+            // A heartbeat that restates the same already selected frontier and
+            // ACK manifest adds no new delivery fact and must not fan out over
+            // historical shifts. A first usable frontier or changed proof does.
+            if ($oldSelected===null||$newSignature!==$oldSignature) $received[]=(string)$candidate['server_received_at_utc'];
+        }
+        $audit=journeyBatchRows($db,"SELECT MAX(recibido_at_utc) received_at
+            FROM op_rh_v2_marcaciones_intentos_auditoria
+            WHERE id_dispositivo=? AND recibido_at_utc>=? AND JSON_VALID(payload_json)=1
+              AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.device_generation'))=?",'iss',[$device,$evaluatedAt,$name])[0]['received_at']??null;
+        if (is_string($audit)&&$audit!=='') $received[]=$audit;
+        $newGeneration=journeyBatchRows($db,'SELECT MAX(registrado_at_utc) received_at FROM op_rh_v2_dispositivo_generaciones WHERE id_dispositivo=? AND registrado_at_utc>? AND registrado_at_utc>=?','iss',[$device,$windowToUtc,$evaluatedAt])[0]['received_at']??null;
+        if (is_string($newGeneration)&&$newGeneration!=='') $received[]=$newGeneration;
+
+        $latePunches=journeyBatchRows($db,"SELECT m.source_timestamp_raw,m.effective_timezone,m.ocurrido_at_utc,m.recibido_at_utc
+            FROM op_rh_v2_marcaciones_nivel2_metadata n JOIN op_rh_v2_marcaciones_crudas m ON m.id=n.id_raw_punch
+            WHERE n.id_dispositivo=? AND n.device_generation=? AND n.es_governado_nivel2=1 AND m.recibido_at_utc>=?",'iss',[$device,$name,$evaluatedAt]);
+        foreach ($latePunches as $punch) {
+            $source=null; $occurred=(string)($punch['ocurrido_at_utc']??'');
+            try {
+                $zone=trim((string)($punch['effective_timezone']??''));
+                if ($zone==='') throw new RuntimeException('UNRESOLVED_SOURCE_TIME');
+                $source=(new DateTimeImmutable((string)$punch['source_timestamp_raw'],new DateTimeZone($zone)))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            } catch (Throwable $e) { $source=null; }
+            $sourceRelevant=$source!==null&&$source>=$windowFromUtc&&$source<=$windowToUtc;
+            $occurredRelevant=$occurred>=$windowFromUtc&&$occurred<=$windowToUtc;
+            if ($source===null||$sourceRelevant||$occurredRelevant) { $received[]=(string)$punch['recibido_at_utc']; }
+        }
+    }
+    if ($received===[]) return null;
+    sort($received,SORT_STRING);
+    return $received[count($received)-1];
+}
+
 /** Called only inside the existing shared worker lock and the gated batch-execute path. */
 function journeyBatchEvaluateLevel2(mysqli $db,int $worker,int $workplace,string $date): array {
     require_once __DIR__.'/../modelo/v2/journey/JourneyV11OperationalContext.php';
@@ -257,13 +322,14 @@ function journeyBatchEvaluateLevel2(mysqli $db,int $worker,int $workplace,string
     require_once __DIR__.'/../modelo/v2/Level2ServerService.php';
     $service=new Level2ServerService(); $policyRef='POLICY_V1.0_DEFAULT';
     // A previously persisted wider window can satisfy the journey interval.
-    $latest=journeyBatchRows($db,'SELECT id_estacion,window_from_utc,window_to_utc,coverage_policy_ref,relevant_device_generations_json,delivery_completeness,operational_coverage,time_window_attribution,window_level2_status,evaluation_ref,evaluated_at_utc FROM op_rh_v2_level2_window_evaluations WHERE id_estacion=? AND window_from_utc<=? AND window_to_utc>=? AND coverage_policy_ref=? ORDER BY id DESC LIMIT 1','isss',[$physical,$from,$to,$policyRef])[0]??null;
+    $latest=journeyBatchRows($db,'SELECT id_estacion,window_from_utc,window_to_utc,coverage_policy_ref,relevant_device_generations_json,delivery_completeness,operational_coverage,time_window_attribution,window_level2_status,evaluation_ref,evaluated_at_utc,canonical_evidence_json FROM op_rh_v2_level2_window_evaluations WHERE id_estacion=? AND window_from_utc<=? AND window_to_utc>=? AND coverage_policy_ref=? ORDER BY id DESC LIMIT 1','isss',[$physical,$from,$to,$policyRef])[0]??null;
     $evidenceFrom=$latest?(string)$latest['window_from_utc']:$from; $evidenceTo=$latest?(string)$latest['window_to_utc']:$to;
     $generations=$service->obtenerGeneracionesYDispositivosRelevantes($db,$physical,$evidenceFrom,$evidenceTo);
     $maxTelemetry=journeyBatchRows($db,'SELECT MAX(t.server_received_at_utc) AS received_at FROM op_rh_v2_dispositivo_telemetria t JOIN op_rh_v2_dispositivo_estacion_historial h ON h.id_dispositivo=t.id_dispositivo WHERE h.id_estacion=? AND h.valido_desde_utc<=? AND (h.valido_hasta_utc IS NULL OR h.valido_hasta_utc>?) AND t.observado_at_utc>=? AND t.observado_at_utc<=?','issss',[$physical,$evidenceTo,$evidenceFrom,$evidenceFrom,$evidenceTo])[0]['received_at']??null;
     $maxPunch=journeyBatchRows($db,'SELECT MAX(m.recibido_at_utc) AS received_at FROM op_rh_v2_marcaciones_crudas m JOIN op_rh_v2_marcaciones_nivel2_metadata n ON n.id_raw_punch=m.id JOIN op_rh_v2_dispositivo_estacion_historial h ON h.id_dispositivo=n.id_dispositivo WHERE h.id_estacion=? AND h.valido_desde_utc<=? AND (h.valido_hasta_utc IS NULL OR h.valido_hasta_utc>?) AND m.ocurrido_at_utc>=? AND m.ocurrido_at_utc<=? AND n.es_governado_nivel2=1','issss',[$physical,$evidenceTo,$evidenceFrom,$evidenceFrom,$evidenceTo])[0]['received_at']??null;
     $maxMetadata=journeyBatchRows($db,'SELECT MAX(n.creado_at_utc) AS received_at FROM op_rh_v2_marcaciones_crudas m JOIN op_rh_v2_marcaciones_nivel2_metadata n ON n.id_raw_punch=m.id JOIN op_rh_v2_dispositivo_estacion_historial h ON h.id_dispositivo=n.id_dispositivo WHERE h.id_estacion=? AND h.valido_desde_utc<=? AND (h.valido_hasta_utc IS NULL OR h.valido_hasta_utc>?) AND m.ocurrido_at_utc>=? AND m.ocurrido_at_utc<=? AND n.es_governado_nivel2=1','issss',[$physical,$evidenceTo,$evidenceFrom,$evidenceFrom,$evidenceTo])[0]['received_at']??null;
-    $received=array_values(array_filter([$maxTelemetry,$maxPunch,$maxMetadata],static fn($v)=>is_string($v)&&$v!=='')); sort($received,SORT_STRING); $latestInput=$received?end($received):null;
+    $postWindowEvidence=journeyBatchPostWindowEvidenceReceived($db,$generations,$latest,$evidenceFrom,$evidenceTo);
+    $received=array_values(array_filter([$maxTelemetry,$maxPunch,$maxMetadata,$postWindowEvidence],static fn($v)=>is_string($v)&&$v!=='')); sort($received,SORT_STRING); $latestInput=$received?end($received):null;
     if (!JourneyBatchProcessor::shouldEvaluateLevel2($latest,$physical,$from,$to,$policyRef,$generations,$latestInput,$utcNow)) {
         return ['window_level2_status'=>JourneyBatchProcessor::level2Status($latest),'delivery_completeness'=>$latest['delivery_completeness'],'operational_coverage'=>$latest['operational_coverage'],'time_window_attribution'=>$latest['time_window_attribution'],'evaluation_ref'=>$latest['evaluation_ref'],'physical_station'=>$physical,'from_utc'=>$from,'to_utc'=>$to,'persisted'=>true,'reused'=>true];
     }

@@ -8,6 +8,7 @@ use RuntimeException;
 use Throwable;
 
 require_once __DIR__.'/JourneyMariaDbLock.php';
+require_once __DIR__.'/JourneyV11OperationalContext.php';
 
 /** Reads only persisted J1/J2 and the M11 policy effective on the work date. */
 final class AutomaticLatenessClassifier
@@ -126,7 +127,7 @@ final class AutomaticLatenessClassifier
             || !in_array($row['estado_calculo'], ['CALCULATED','PARTIAL_DATA','PENDING_SYNC'], true)) return $result;
         $result['id_calculo_segmento_entrada'] = (int)$segment['id'];
         $result['id_marcacion_entrada'] = (int)$segment['id_marcacion_entrada'];
-        if ($row['estado_completitud_l2'] !== 'VERIFIED') {
+        if ($row['estado_completitud_l2'] !== 'VERIFIED' && !\JourneyV11OperationalContext::linkedPositiveEvidence($this->db, $pairId)) {
             $result['estado_retardo_automatico'] = 'PROVISIONAL';
         } else {
             $result['estado_retardo_automatico'] = (int)$segment['delta_llegada_segundos'] > $result['tolerancia_retardo_segundos'] ? 'RETARDO' : 'SIN_RETARDO';

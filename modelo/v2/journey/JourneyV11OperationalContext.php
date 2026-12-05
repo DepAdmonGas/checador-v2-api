@@ -307,15 +307,76 @@ final class JourneyV11OperationalContext
     public function level2Evidence(int $physicalStation, string $fromUtc, string $toUtc): ?array
     {
         if ($physicalStation < 1 || $fromUtc >= $toUtc) throw new InvalidArgumentException('J1_INVALID_LEVEL2_WINDOW');
-        $stmt = $this->db->prepare('SELECT id_estacion, window_from_utc, window_to_utc, window_level2_status, evaluation_ref, coverage_policy_ref, delivery_completeness, operational_coverage, time_window_attribution, relevant_device_generations_json, has_zero_governed_events FROM op_rh_v2_level2_window_evaluations WHERE id_estacion = ? AND window_from_utc <= ? AND window_to_utc >= ? ORDER BY id DESC LIMIT 1');
+        $stmt = $this->db->prepare('SELECT id AS level2_row_id, id_estacion, window_from_utc, window_to_utc, window_level2_status, evaluation_ref, coverage_policy_ref, delivery_completeness, operational_coverage, time_window_attribution, relevant_device_generations_json, has_zero_governed_events, canonical_evidence_json, manifest_digest FROM op_rh_v2_level2_window_evaluations WHERE id_estacion = ? AND window_from_utc <= ? AND window_to_utc >= ? ORDER BY id DESC LIMIT 1');
         if (!$stmt) throw new RuntimeException('J1_LEVEL2_READ_FAILED');
         try {
             $stmt->bind_param('iss', $physicalStation, $fromUtc, $toUtc);
             if (!$stmt->execute()) throw new RuntimeException('J1_LEVEL2_READ_FAILED');
             $result = $stmt->get_result();
             if (!$result) throw new RuntimeException('J1_LEVEL2_READ_FAILED');
-            return $result->fetch_assoc() ?: null;
+            $row = $result->fetch_assoc() ?: null;
+            if ($row === null) return null;
+            if (($row['window_level2_status'] ?? null) !== 'VERIFIED') {
+                $projection = self::stablePositiveEvidence($row);
+                if ($projection !== null) $row['positive_delivery_evidence'] = $projection;
+            }
+            unset($row['canonical_evidence_json'], $row['manifest_digest']);
+            return $row;
         } finally { $stmt->close(); }
+    }
+
+    /** Read-only projection. It does not authorize a pairing or calculation. */
+    public static function stablePositiveEvidence(array $row): ?array
+    {
+        $json = $row['canonical_evidence_json'] ?? null;
+        $digest = $row['manifest_digest'] ?? null;
+        if (!is_string($json) || !is_string($digest) || !hash_equals(hash('sha256', $json), $digest)) return null;
+        $e = json_decode($json, true);
+        if (!is_array($e) || (int)($e['id_estacion'] ?? 0) !== (int)($row['id_estacion'] ?? 0)
+            || ($e['window_from_utc'] ?? null) !== ($row['window_from_utc'] ?? null)
+            || ($e['window_to_utc'] ?? null) !== ($row['window_to_utc'] ?? null)
+            || ($e['time_window_attribution'] ?? null) !== 'VERIFIED'
+            || ($row['time_window_attribution'] ?? null) !== 'VERIFIED'
+            || ($e['source_timestamp_attribution']['status'] ?? null) !== 'VERIFIED'
+            || !empty($e['relevant_device_generations']['scope_issues'])
+            || !is_array($e['capture_frontiers'] ?? null) || !$e['capture_frontiers']) return null;
+        $generations = $e['relevant_device_generations']['generations'] ?? null;
+        if (!is_array($generations) || count($generations) !== count($e['capture_frontiers'])) return null;
+        $expected = [];
+        foreach ($generations as $item) $expected[] = (int)($item['id_dispositivo'] ?? 0).'|'.(string)($item['device_generation'] ?? '');
+        $actual = [];
+        foreach ($e['capture_frontiers'] as $frontier) {
+            if (($frontier['status'] ?? null) !== 'VERIFIED' || !is_array($frontier['frontier'] ?? null)) return null;
+            $actual[] = (int)($frontier['device_id'] ?? 0).'|'.(string)($frontier['device_generation'] ?? '');
+        }
+        sort($expected, SORT_STRING); sort($actual, SORT_STRING);
+        if ($actual !== $expected || count(array_unique($actual)) !== count($actual)) return null;
+        $frontiers = $e['capture_frontiers'];
+        usort($frontiers, static fn(array $a, array $b): int => strcmp((int)$a['device_id'].'|'.$a['device_generation'], (int)$b['device_id'].'|'.$b['device_generation']));
+        return ['station'=>(int)$row['id_estacion'], 'window_from_utc'=>$row['window_from_utc'], 'window_to_utc'=>$row['window_to_utc'],
+            'coverage_policy_ref'=>$e['coverage_policy_ref'] ?? null, 'coverage_policy_parameters'=>$e['coverage_policy_parameters'] ?? null,
+            'time_window_attribution'=>$e['time_window_attribution'], 'operational_coverage'=>$e['operational_coverage'] ?? null,
+            'source_timestamp_attribution'=>$e['source_timestamp_attribution'], 'capture_frontiers'=>$frontiers];
+    }
+
+    /** Validate the immutable Level 2 evidence bound to this exact J1 revision. */
+    public static function linkedPositiveEvidence(mysqli $db, int $pairingId): bool
+    {
+        try {
+            $q=$db->prepare("SELECT p.id_personal,p.id_estacion pairing_station,p.fecha_jornada_local,p.estado_pareo,p.version_algoritmo,j.scheduled_start_utc,j.scheduled_end_utc,j.id_personal shift_worker,j.id_estacion shift_station,j.fecha_jornada_local shift_date,l.id_estacion,l.window_from_utc,l.window_to_utc,l.time_window_attribution,l.canonical_evidence_json,l.manifest_digest FROM op_rh_v2_pareos_jornada p JOIN op_rh_v2_jornadas_programadas j ON j.id=p.id_jornada_programada JOIN op_rh_v2_level2_window_evaluations l ON l.id=p.id_level2_window_evaluation WHERE p.id=?");
+            $q->bind_param('i',$pairingId); $q->execute(); $row=$q->get_result()->fetch_assoc(); $q->close();
+            if (!$row || $row['estado_pareo']!=='EXACT_PAIR' || $row['version_algoritmo']!=='v2.5-p1-v11'
+                || (int)$row['id_personal'] !== (int)$row['shift_worker'] || (int)$row['pairing_station'] !== (int)$row['shift_station']
+                || $row['fecha_jornada_local'] !== $row['shift_date'] || self::stablePositiveEvidence($row)===null) return false;
+            $utc=new DateTimeZone('UTC');
+            $start=new DateTimeImmutable($row['scheduled_start_utc'],$utc); $end=new DateTimeImmutable($row['scheduled_end_utc'],$utc);
+            if ($row['window_from_utc'] > $start->modify('-4 hours')->format('Y-m-d H:i:s') || $row['window_to_utc'] < $end->modify('+4 hours')->format('Y-m-d H:i:s')) return false;
+            $q=$db->prepare('SELECT ps.estado_segmento,mi.id_personal_resuelto wi,mo.id_personal_resuelto wo,mi.id_estacion_resuelta si,mo.id_estacion_resuelta so,mi.ocurrido_at_utc ti,mo.ocurrido_at_utc t_o FROM op_rh_v2_pareos_segmentos ps LEFT JOIN op_rh_v2_marcaciones_crudas mi ON mi.id=ps.id_marcacion_entrada LEFT JOIN op_rh_v2_marcaciones_crudas mo ON mo.id=ps.id_marcacion_salida WHERE ps.id_pareo_jornada=?');
+            $q->bind_param('i',$pairingId); $q->execute(); $rows=$q->get_result()->fetch_all(MYSQLI_ASSOC); $q->close();
+            if (!$rows) return false;
+            foreach ($rows as $segment) if ($segment['estado_segmento']!=='EXACT_PAIR' || (int)$segment['wi']!==(int)$row['id_personal'] || (int)$segment['wo']!==(int)$row['id_personal'] || (int)$segment['si']!==(int)$row['id_estacion'] || (int)$segment['so']!==(int)$row['id_estacion'] || $segment['ti']===null || $segment['t_o']===null || $segment['ti']<$row['window_from_utc'] || $segment['t_o']>$row['window_to_utc'] || $segment['ti']>$segment['t_o']) return false;
+            return true;
+        } catch (Throwable $e) { return false; }
     }
 
     /** Immutable materialized scheduled shifts overlapping an explicit UTC interval. */

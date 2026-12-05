@@ -158,20 +158,24 @@ final class JourneyV11EvaluationPlan
         if ($summary['invalid_events']) $blockers[]='J1_COMPETING_EVENT_EVIDENCE_UNVERIFIED';
         $closed=$target['closed_without_competition_check'] && !$blockers;
         $l2=($target['level2_evidence']['window_level2_status']??null)==='VERIFIED' && $target['closed_without_competition_check'] ? 'VERIFIED':'PENDING_SYNC_COMPLETION';
-        if ($l2!=='VERIFIED' && !in_array($normalized['overall_status'],['AMBIGUOUS_PAIRING','WORKPLACE_MISMATCH'],true)) $normalized['overall_status']='PENDING_SYNC_COMPLETION';
+        $positive = $closed && is_array($target['level2_evidence']['positive_delivery_evidence'] ?? null)
+            && (int)($target['level2_evidence']['level2_row_id'] ?? 0) > 0
+            && $normalized['overall_status'] === 'EXACT_PAIR' && !$normalized['unassigned_punches'];
+        if ($positive && $l2 !== 'VERIFIED') $l2 = $target['level2_evidence']['window_level2_status'];
+        if ($l2!=='VERIFIED' && !$positive && !in_array($normalized['overall_status'],['AMBIGUOUS_PAIRING','WORKPLACE_MISMATCH'],true)) $normalized['overall_status']='PENDING_SYNC_COMPLETION';
         $fingerprintPreviews=$diagnostic['journey_previews'];
         foreach ($fingerprintPreviews as &$p) {
             // Level2ServerService creates a random evaluation_ref every time.
             // Its state, coverage policy and covered interval affect pairing;
             // a new reference for otherwise identical evidence does not.
-            if (is_array($p['level2_evidence'])) unset($p['level2_evidence']['evaluation_ref']);
+            if (is_array($p['level2_evidence'])) unset($p['level2_evidence']['evaluation_ref'], $p['level2_evidence']['level2_row_id']);
         }
         unset($p);
         $fingerprint=hash('sha256',self::encode(['version'=>'v2.5-p1-v11','target'=>$key,'candidates'=>$candidateFacts,'previews'=>$fingerprintPreviews,'active_other_claims'=>$active,'alternatives'=>$alternatives,'possible'=>$possible,'blockers'=>$blockers,'closed'=>$closed,'normalized'=>$normalized]));
         $same=$latest!==null && ($latest['fingerprint_ejecucion']??null)===$fingerprint && ($latest['version_algoritmo']??null)==='v2.5-p1-v11';
         if ($same && $p2ForLatest && (int)($latestP2['id_pareo_jornada']??0)!==(int)$latest['id']) $blockers[]='J1_P2_HISTORICAL_REUSE_UNVERIFIED';
         $reason=$blockers?'BLOCKED':(!$latest?'P1_MISSING':(!$same?'P1_INPUTS_CHANGED':((int)($latestP2['id_pareo_jornada']??0)!==(int)$latest['id']?'P2_MISSING_OR_STALE':'UP_TO_DATE')));
-        return ['algorithm_version'=>'v2.5-p1-v11','policy'=>$target['policy'],'worker'=>$worker,'station'=>$station,'date'=>$date,'level2_status'=>$l2,'closed'=>$closed && !$blockers,'possible_competition_ids'=>$possible,'active_revision_conflicts'=>$active,'cross_segment_alternative_ids'=>$alternatives,'blockers'=>$blockers,'eligible_for_writer'=>!$blockers,'pairing_results'=>$normalized,'fingerprint'=>$fingerprint,'latest_pairing'=>$latest,'latest_calculation'=>$latestP2,'reason'=>$reason,'raw_punches'=>$target['raw_punches']];
+        return ['algorithm_version'=>'v2.5-p1-v11','policy'=>$target['policy'],'worker'=>$worker,'station'=>$station,'date'=>$date,'level2_status'=>$l2,'level2_row_id'=>$positive ? (int)$target['level2_evidence']['level2_row_id'] : null,'closed'=>$closed && !$blockers,'possible_competition_ids'=>$possible,'active_revision_conflicts'=>$active,'cross_segment_alternative_ids'=>$alternatives,'blockers'=>$blockers,'eligible_for_writer'=>!$blockers,'pairing_results'=>$normalized,'fingerprint'=>$fingerprint,'latest_pairing'=>$latest,'latest_calculation'=>$latestP2,'reason'=>$reason,'raw_punches'=>$target['raw_punches']];
     }
 
     private static function encode(array $value): string

@@ -347,6 +347,8 @@ class IngestaPunchV2Controller {
                 }
             }
 
+            if ($governedTransaction) $conexion->query('SAVEPOINT checador_punch_write');
+
             if ($temporaryCodeEvent) {
                 $temporaryAccessService = new TemporaryAccessV2Service();
                 $binding = $temporaryAccessService->validatePunchBinding(
@@ -404,16 +406,47 @@ class IngestaPunchV2Controller {
                 $l2Service = new Level2ServerService();
                 $l2Res = $l2Service->procesarSecuenciaNivel2($conexion, $idRawPunch, $idDispositivo, $deviceGeneration, $deviceSequence);
                 if (empty($l2Res['success'])) {
-                    if ($transactionRequired) $conexion->rollback();
+                    $collision = ($l2Res['status'] ?? '') === 'SEQUENCE_COLLISION' && $governedTransaction;
+                    if ($collision) {
+                        $conexion->query('ROLLBACK TO SAVEPOINT checador_punch_write');
+                    } elseif ($transactionRequired) {
+                        $conexion->rollback();
+                        $transactionOpen = false;
+                    }
                     $l2Code = (int)($l2Res['code'] ?? 500);
                     if (!in_array($l2Code, array(400, 409, 500), true)) {
                         $l2Code = 500;
                     }
                     $l2Status = (string)($l2Res['status'] ?? 'INTERNAL_ERROR');
+                    if ($l2Status === 'SEQUENCE_COLLISION') {
+                        try {
+                            $q = $conexion->prepare('SELECT m.event_uuid FROM op_rh_v2_marcaciones_nivel2_metadata l JOIN op_rh_v2_marcaciones_crudas m ON m.id=l.id_raw_punch WHERE l.id_dispositivo=? AND l.device_generation=? AND l.device_sequence=? LIMIT 1');
+                            $q->bind_param('isi', $idDispositivo, $deviceGeneration, $deviceSequence);
+                            $q->execute();
+                            $acceptedUuid = $q->get_result()->fetch_assoc()['event_uuid'] ?? null;
+                            $q->close();
+                            if (!is_string($acceptedUuid)) throw new RuntimeException('COLLISION_ACCEPTED_EVENT_UNAVAILABLE');
+                            require_once __DIR__.'/gatekeeper/DeviceAccessAuditV2Service.php';
+                            $audit = new DeviceAccessAuditV2Service($conexion);
+                            if (!$audit->recordSequenceCollision($idDispositivo, (int)$idEstacionResuelta, $idPersonalResuelto === null ? null : (int)$idPersonalResuelto, $externalWorkerRef, $deviceGeneration, $deviceSequence, $eventUuid, $acceptedUuid, $sourceTimestampRaw, $recibidoAtUtc)) {
+                                throw new RuntimeException('COLLISION_AUDIT_UNAVAILABLE');
+                            }
+                            $conexion->commit();
+                            $transactionOpen = false;
+                        } catch (Throwable $auditError) {
+                            if ($transactionOpen) {
+                                $conexion->rollback();
+                                $transactionOpen = false;
+                            }
+                            error_log('checador sequence collision audit unavailable');
+                            $l2Code = 503;
+                            $l2Status = 'SEQUENCE_COLLISION_AUDIT_UNAVAILABLE';
+                        }
+                    }
                     $l2Message = $l2Code >= 500
                         ? 'No fue posible completar el procesamiento de la marcación.'
                         : (string)($l2Res['error'] ?? 'No fue posible completar el vínculo Nivel 2.');
-                    if ($l2Code >= 500) {
+                    if ($l2Code >= 500 && $l2Status !== 'SEQUENCE_COLLISION_AUDIT_UNAVAILABLE') {
                         $l2Status = 'INTERNAL_ERROR';
                     }
                     $classBD->desconectarBD($conexion);

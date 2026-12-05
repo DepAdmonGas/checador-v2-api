@@ -111,7 +111,8 @@ class DeviceAccessAuditV2Service
         'AMBIGUOUS_DIRECTION',
         'DEBOUNCE_DISCARD',
         'CLOCK_DRIFT_EXCESSIVE',
-        'SCHEDULE_UNVERIFIABLE'
+        'SCHEDULE_UNVERIFIABLE',
+        'SEQUENCE_COLLISION'
     ];
 
     public const ALLOWED_EVENT_TYPES = [
@@ -121,6 +122,35 @@ class DeviceAccessAuditV2Service
         'CLOCK_DRIFT_ATTEMPT',
         'CONTINGENCY_RECORD_ATTEMPT'
     ];
+
+    /** Record a server-observed conflict after the rejected transaction rolls back. */
+    public function recordSequenceCollision(int $deviceId, int $stationId, ?int $workerId, string $workerRef, string $generation, int $sequence, string $incomingUuid, string $acceptedUuid, string $sourceTimestamp, string $receivedAt): bool
+    {
+        $facts = ['device_id'=>$deviceId, 'station_id'=>$stationId, 'device_generation'=>$generation,
+            'device_sequence'=>$sequence, 'incoming_event_uuid'=>$incomingUuid,
+            'accepted_event_uuid'=>$acceptedUuid, 'reason'=>'SEQUENCE_COLLISION',
+            'source_timestamp'=>$sourceTimestamp];
+        $canonical = json_encode($facts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $digest = hash('sha256', $canonical);
+        $attempt = 'sc-'.substr($digest, 0, 60);
+        $existing = $this->repository->findByAttemptUuid($deviceId, $attempt);
+        if ($existing !== null) return hash_equals((string)$existing['payload_sha256'], $digest);
+        $payload = $facts + ['received_at_utc'=>$receivedAt];
+        $record = ['attempt_uuid'=>$attempt, 'id_dispositivo'=>$deviceId, 'id_estacion_resuelta'=>$stationId,
+            'referencia_externa_personal'=>$workerRef, 'id_personal_resuelto'=>$workerId,
+            'event_type'=>'SEQUENCE_CONFLICT', 'rejection_reason'=>'SEQUENCE_COLLISION', 'inferred_direction'=>'UNKNOWN',
+            'attempt_timestamp_local'=>$receivedAt, 'scheduled_start_local'=>null, 'earliest_allowed_entry_local'=>null,
+            'device_clock_status'=>null, 'clock_drift_seconds'=>null, 'client_version'=>null,
+            'payload_sha256'=>$digest, 'payload_json'=>json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+            'recibido_at_utc'=>$receivedAt];
+        try {
+            if ($this->repository->insertAuditAttempt($record)) return true;
+        } catch (Throwable $e) {
+            // A duplicate insert can be a concurrent replay; read back below.
+        }
+        $existing = $this->repository->findByAttemptUuid($deviceId, $attempt);
+        return $existing !== null && hash_equals((string)$existing['payload_sha256'], $digest);
+    }
 
     public function __construct(
         ?mysqli $db = null,
@@ -182,6 +212,9 @@ class DeviceAccessAuditV2Service
         }
 
         $rejectionReason = isset($body['rejection_reason']) ? trim((string)$body['rejection_reason']) : '';
+        if ($rejectionReason === 'SEQUENCE_COLLISION') {
+            return ['success' => false, 'code' => 403, 'status' => 'SERVER_AUDIT_ONLY', 'message' => 'El conflicto de secuencia es registrado por el servidor.'];
+        }
         if ($rejectionReason === '' || strlen($rejectionReason) > 50) {
             return [
                 'success' => false,
