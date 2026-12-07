@@ -62,8 +62,16 @@ done
 podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_05_000001_link_j1_level2_evaluation.sql
 podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_04_000001_add_durable_human_falta_attribution.sql
 sed 's/`bd_admongas_v2_preprod`/`checador_batch_isolated_v1`/g' migraciones/v2/2026_10_20_000001_create_v2_access_audit_tables.sql | podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1
+podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_07_000003_grant_rest_day_exception_direction.sql
+podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_07_000003_grant_rest_day_exception_direction.sql
+acl_result=$(podman exec "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 -N -B -e "SELECT COUNT(*),MAX(granted),MAX(active),MAX(source_task) FROM op_rh_v2_permission_grants WHERE permission_key='checador.programacion.excepcion_descanso.editar' AND principal_type='POSITION' AND principal_id=13; SELECT COUNT(*) FROM op_rh_v2_permission_grants WHERE permission_key='checador.programacion.excepcion_descanso.editar' AND NOT (principal_type='POSITION' AND principal_id=13)")
+[[ "$acl_result" == $'1\t1\t1\tCHECADOR_V2_REST_DAY_EXCEPTION_AUTHORITY_V1\n0' ]]
+podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_07_000003_rollback_rest_day_exception_direction.sql
+[[ "$(podman exec "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 -N -B -e "SELECT COUNT(*) FROM op_rh_v2_permission_grants WHERE permission_key='checador.programacion.excepcion_descanso.editar'")" == 0 ]]
+echo 'P09_REST_EXCEPTION_ACL_MIGRATION: idempotent seed, Direction-only scope, scoped rollback PASS'
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$root/mysql.sock" DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1 CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
 gcc -shared -fPIC -O2 -o "$root/checador_m11_test_clock.so" tests/fixtures/checador_m11_test_clock.c -ldl
 export CHECADOR_TEST_CLOCK_LIB="$root/checador_m11_test_clock.so"
 php -d mysqli.default_socket="$root/mysql.sock" tests/v2_m11_lateness_batch_mariadb_tests.php
+php -d mysqli.default_socket="$root/mysql.sock" tests/v2_journey_batch_day_off_mariadb_tests.php

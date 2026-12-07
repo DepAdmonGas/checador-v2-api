@@ -18,6 +18,7 @@ require_once __DIR__.'/../scripts/journey_batch_runtime.php';
 require_once __DIR__.'/../modelo/v2/shift/ScheduleResolutionService.php';
 require_once __DIR__.'/../modelo/v2/shift/WorkplaceTimezoneAuthorityService.php';
 require_once __DIR__.'/../modelo/v2/shift/WorkplaceCoverageFeatureGate.php';
+require_once __DIR__.'/../modelo/v2/shift/ShiftAssignmentService.php';
 require_once __DIR__.'/../modelo/v2/journey/JourneyExecutionCoordinator.php';
 putenv('CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0');
 
@@ -143,6 +144,29 @@ dayOffAssert(($nightResolution['estado_jornada']??null)==='SCHEDULED'&&$nightRes
 $punchStation=dayOffCreateStation($db,990803,'API08 punch-block station',true);$punchWorkplace=(int)$punchStation['locality'];$punchPhysical=(int)$punchStation['physical'];$batchPunchWorker=990811;dayOffWorker($db,$batchPunchWorker,$punchWorkplace);dayOffAssign($db,$batchPunchWorker,$punchWorkplace,$today);dayOffPunch($db,$batchPunchWorker,$punchPhysical,$today,'01:00:00','API08-BLOCK-'.bin2hex(random_bytes(8)));
 $punchCheckpointKey=hash('sha256','api08-blocked-dayoff-'.$today.'-'.$punchWorkplace);$punchCheckpoint=new JourneyBatchCheckpoint($root,$punchCheckpointKey);$punchCycle=dayOffCycle($db,$config,$punchWorkplace,$today,true,$punchCheckpoint);$blockedCheckpoint=new JourneyBatchCheckpoint($root,$punchCheckpointKey);$blockedState=$blockedCheckpoint->load();$blockedCheckpoint->close();$punchLock=substr(JourneyExecutionCoordinator::lockName($batchPunchWorker,$punchWorkplace,$today),0,64);$punchLockFree=(int)dayOffRows($db,'SELECT IS_FREE_LOCK(?) free','s',[$punchLock])[0]['free'];
 dayOffAssert($punchCycle['code']===2&&($punchCycle['json']['results'][0]['status']??null)==='BLOCKED'&&($punchCycle['json']['results'][0]['reason']??null)==='DAY_OFF_PUNCHES_PENDING_REVIEW'&&($punchCycle['json']['retry_next_cycle']??-1)===0&&($blockedState['blocked']??0)===1&&$punchLockFree===1,'UNREVIEWED_DAY_OFF_PUNCH_IS_BLOCKED_NOT_RETRIED',['cycle'=>$punchCycle,'checkpoint'=>$blockedState,'worker_lock_free'=>$punchLockFree]);
+
+// Direction's authenticated controller adds the exception actor/reason only
+// after its ACL check. Exercise the service's same-transaction audit contract
+// here with a synthetic Direction actor and an injected append-only audit error.
+$exceptionActor=991301;$exceptionReason='Synthetic Direction rest-day schedule review';
+$exceptionWorker=990813;dayOffWorker($db,$exceptionWorker,$workplace);$exceptionAssignment=dayOffAssign($db,$exceptionWorker,$workplace,$yesterday);
+$assignmentService=new ShiftAssignmentService($db);
+$exceptionResult=$assignmentService->closeAssignment($exceptionAssignment,$today,['valido_desde'=>$yesterday,'valido_hasta'=>null],$exceptionActor,$exceptionReason,true);
+$exceptionRow=dayOffRows($db,'SELECT es_activo,valido_hasta,actualizado_por_usuario_id,motivo FROM op_rh_v2_turnos_asignaciones WHERE id=?','i',[$exceptionAssignment])[0];
+$exceptionAudit=dayOffRows($db,"SELECT id,id_usuario_actor,detalle_json FROM op_rh_v2_turnos_audit_log WHERE entity_type='ASSIGNMENT' AND entity_id=? AND operacion='CLOSE' ORDER BY id DESC LIMIT 1",'i',[$exceptionAssignment])[0]??null;
+$exceptionDetail=$exceptionAudit?json_decode((string)$exceptionAudit['detalle_json'],true):null;
+dayOffAssert($exceptionResult['idempotent']===false&&(int)$exceptionRow['es_activo']===0&&$exceptionRow['valido_hasta']===$today&&(int)$exceptionRow['actualizado_por_usuario_id']===$exceptionActor&&$exceptionRow['motivo']===$exceptionReason&&$exceptionAudit!==null&&(int)$exceptionAudit['id_usuario_actor']===$exceptionActor&&($exceptionDetail['administrative_exception']??null)==='RETROSPECTIVE_SCHEDULE_CLOSE'&&($exceptionDetail['administrative_exception_reason']??null)===$exceptionReason&&($exceptionDetail['expected_version']??null)===['valido_desde'=>$yesterday,'valido_hasta'=>null],'DIRECTION_EXCEPTION_CLOSE_AUDITED',['result'=>$exceptionResult,'row'=>$exceptionRow,'audit'=>$exceptionAudit,'detail'=>$exceptionDetail]);
+$auditsBeforeReplay=(int)dayOffRows($db,"SELECT COUNT(*) n FROM op_rh_v2_turnos_audit_log WHERE entity_type='ASSIGNMENT' AND entity_id=? AND operacion='CLOSE'",'i',[$exceptionAssignment])[0]['n'];
+$exceptionReplay=$assignmentService->closeAssignment($exceptionAssignment,$today,['valido_desde'=>$yesterday,'valido_hasta'=>null],$exceptionActor,$exceptionReason,true);
+$auditsAfterReplay=(int)dayOffRows($db,"SELECT COUNT(*) n FROM op_rh_v2_turnos_audit_log WHERE entity_type='ASSIGNMENT' AND entity_id=? AND operacion='CLOSE'",'i',[$exceptionAssignment])[0]['n'];
+dayOffAssert($exceptionReplay['idempotent']===true&&$auditsAfterReplay===$auditsBeforeReplay,'DIRECTION_EXCEPTION_REPLAY_NO_DUPLICATE_AUDIT',['replay'=>$exceptionReplay,'audit_count'=>$auditsAfterReplay]);
+$rollbackWorker=990814;dayOffWorker($db,$rollbackWorker,$workplace);$rollbackAssignment=dayOffAssign($db,$rollbackWorker,$workplace,$yesterday);
+$db->query("CREATE TRIGGER api08_test_fail_assignment_audit BEFORE INSERT ON op_rh_v2_turnos_audit_log FOR EACH ROW BEGIN IF NEW.entity_type='ASSIGNMENT' AND NEW.entity_id=$rollbackAssignment AND NEW.operacion='CLOSE' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='TEST_INJECTED_AUDIT_FAILURE'; END IF; END");
+$auditFailed=false;try{$assignmentService->closeAssignment($rollbackAssignment,$today,['valido_desde'=>$yesterday,'valido_hasta'=>null],$exceptionActor,$exceptionReason,true);}catch(Throwable){$auditFailed=true;}
+$db->query('DROP TRIGGER api08_test_fail_assignment_audit');
+$rollbackRow=dayOffRows($db,'SELECT es_activo,valido_hasta FROM op_rh_v2_turnos_asignaciones WHERE id=?','i',[$rollbackAssignment])[0];
+$rollbackAudits=(int)dayOffRows($db,"SELECT COUNT(*) n FROM op_rh_v2_turnos_audit_log WHERE entity_type='ASSIGNMENT' AND entity_id=? AND operacion='CLOSE'",'i',[$rollbackAssignment])[0]['n'];
+dayOffAssert($auditFailed&&(int)$rollbackRow['es_activo']===1&&$rollbackRow['valido_hasta']===null&&$rollbackAudits===0,'DIRECTION_EXCEPTION_AUDIT_FAILURE_ROLLS_BACK_ASSIGNMENT',['assignment'=>$rollbackRow,'audit_count'=>$rollbackAudits]);
 
 $utcStart=(new DateTimeImmutable($today.' 00:00:00',new DateTimeZone('America/Mexico_City')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
 $utcEnd=(new DateTimeImmutable($today.' 00:00:00',new DateTimeZone('America/Mexico_City')))->modify('+1 day')->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');

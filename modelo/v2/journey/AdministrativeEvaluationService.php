@@ -379,10 +379,18 @@ class AdministrativeEvaluationService {
 
             // 4. Resolve active applicable incidence applications for this shift
             $stmtApps = $this->db->prepare("SELECT 
-                app.id AS id_aplicacion, rev.id_incidencia_maestro, m.tipo_incidencia
+                app.id AS id_aplicacion, app.id_incidencia_revision, app.fecha_jornada_local AS application_work_date,
+                app.estado_aplicacion AS application_status,
+                rev.id_incidencia_maestro, rev.revision_numero, rev.estado_revision,
+                rev.creado_por_usuario_id, rev.aprobado_por_usuario_id, rev.motivo, rev.id_politica_m11,
+                m.id_personal, m.id_estacion, m.alcance_incidencia, m.fecha_inicio_local, m.fecha_fin_local,
+                m.estado_actual, m.revision_actual, m.tipo_incidencia,
+                policy.workplace_id AS policy_workplace_id, policy.effective_from_local_date AS policy_effective_from_local_date,
+                policy.policy_version, policy.incidence_authorization_rules_json
                 FROM op_rh_v2_incidencias_aplicaciones app
                 JOIN op_rh_v2_incidencias_revisiones rev ON app.id_incidencia_revision = rev.id
                 JOIN op_rh_v2_incidencias_maestro m ON rev.id_incidencia_maestro = m.id
+                LEFT JOIN op_rh_v2_attendance_policy_versions policy ON policy.id = rev.id_politica_m11
                 WHERE app.id_jornada_programada = ? 
                   AND rev.estado_revision = 'ACTIVE' 
                   AND rev.revision_numero = m.revision_actual
@@ -408,6 +416,13 @@ class AdministrativeEvaluationService {
                     throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
                 }
                 while ($row = $resApps->fetch_assoc()) {
+                    if ((string)$row['application_work_date'] !== $workDate) {
+                        throw new RuntimeException('INCIDENCE_APPLICATION_WORK_DATE_MISMATCH');
+                    }
+                    if ((string)$row['application_status'] !== 'APPLIED') {
+                        throw new RuntimeException('INCIDENCE_APPLICATION_STATUS_NOT_APPLIED');
+                    }
+                    $this->assertIncidenceProvenanceForShift($row, $p2, $shift, true);
                     $applicableApps[] = $row;
                 }
             }
@@ -701,11 +716,15 @@ class AdministrativeEvaluationService {
                 m.id, m.id_personal, m.id_estacion, m.alcance_incidencia,
                 m.fecha_inicio_local, m.fecha_fin_local, m.estado_actual, m.revision_actual,
                 r.id AS id_incidencia_revision, r.revision_numero, r.estado_revision,
-                r.aprobado_por_usuario_id
+                r.creado_por_usuario_id, r.aprobado_por_usuario_id, r.motivo, r.id_politica_m11,
+                m.tipo_incidencia,
+                policy.workplace_id AS policy_workplace_id, policy.effective_from_local_date AS policy_effective_from_local_date,
+                policy.policy_version, policy.incidence_authorization_rules_json
             FROM op_rh_v2_incidencias_maestro m
             JOIN op_rh_v2_incidencias_revisiones r
               ON r.id_incidencia_maestro = m.id
              AND r.revision_numero = m.revision_actual
+            LEFT JOIN op_rh_v2_attendance_policy_versions policy ON policy.id = r.id_politica_m11
             WHERE m.id_personal = ?
               AND m.estado_actual = 'ACTIVE'
               AND m.fecha_inicio_local <= ?
@@ -751,9 +770,20 @@ class AdministrativeEvaluationService {
                 // worker or workplace range.
                 throw new RuntimeException('INCIDENCE_SCOPE_CANNOT_BE_RESOLVED');
             }
-            if ($incidence['aprobado_por_usuario_id'] === null
-                || (int)$incidence['aprobado_por_usuario_id'] <= 0) {
-                throw new RuntimeException('ACTIVE_INCIDENCE_APPROVAL_MISSING');
+            $stmtExistingApplication = $this->db->prepare('SELECT id FROM op_rh_v2_incidencias_aplicaciones
+                WHERE id_incidencia_revision = ? AND id_jornada_programada = ? LIMIT 1 FOR UPDATE');
+            if (!$stmtExistingApplication) throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED');
+            $revisionId = (int)$incidence['id_incidencia_revision'];
+            $stmtExistingApplication->bind_param('ii', $revisionId, $shiftId);
+            if (!$stmtExistingApplication->execute()) { $stmtExistingApplication->close(); throw new RuntimeException('INCIDENCE_APPLICATION_READ_FAILED'); }
+            $alreadyApplied = $stmtExistingApplication->get_result()->fetch_assoc();
+            $stmtExistingApplication->close();
+            $this->assertIncidenceProvenanceForShift($incidence, $calculation, $shift, $alreadyApplied !== null);
+            if (($incidence['id_politica_m11'] ?? null) === null && $alreadyApplied !== null) {
+                // Preserve an already persisted legacy application but never
+                // create a new one from a revision without M11 provenance.
+                $applicationIds[] = (int)$alreadyApplied['id'];
+                continue;
             }
 
             $ids = $this->applyIncidenceRevisionToShifts(
@@ -770,6 +800,109 @@ class AdministrativeEvaluationService {
         }
 
         return $applicationIds;
+    }
+
+    /**
+     * Validate the immutable M06→M11 authority pinned by Portal3 before the API
+     * creates or consumes a derived application. A NULL policy is legacy only
+     * when this exact revision already had an application; it is never used to
+     * create a new direct effect after the provenance addendum.
+     */
+    private function assertIncidenceProvenanceForShift(array $incidence, array $calculation, array $shift, bool $applicationExists): void
+    {
+        $shiftId = (int)($calculation['id_jornada_programada'] ?? 0);
+        $workerId = (int)($calculation['id_personal'] ?? 0);
+        $stationId = (int)($calculation['id_estacion'] ?? 0);
+        $workDate = (string)($calculation['fecha_jornada_local'] ?? '');
+        $revisionId = (int)($incidence['id_incidencia_revision'] ?? 0);
+        $policyId = $incidence['id_politica_m11'] ?? null;
+
+        if ($shiftId < 1 || $workerId < 1 || $stationId < 1 || $revisionId < 1 || $workDate === '') {
+            throw new RuntimeException('INCIDENCE_APPLICATION_SHIFT_CONTEXT_INVALID');
+        }
+        if ((int)($incidence['id_personal'] ?? 0) !== $workerId
+            || !in_array((string)($incidence['alcance_incidencia'] ?? ''), ['WORKER', 'WORKPLACE'], true)
+            || (string)($incidence['estado_actual'] ?? '') !== 'ACTIVE'
+            || (string)($incidence['estado_revision'] ?? '') !== 'ACTIVE'
+            || (int)($incidence['revision_numero'] ?? 0) !== (int)($incidence['revision_actual'] ?? -1)
+            || (string)($incidence['fecha_inicio_local'] ?? '') > $workDate
+            || (string)($incidence['fecha_fin_local'] ?? '') < $workDate
+            || ($incidence['aprobado_por_usuario_id'] ?? null) === null
+            || (int)$incidence['aprobado_por_usuario_id'] < 1) {
+            throw new RuntimeException('INCIDENCE_CURRENT_REVISION_OR_SCOPE_INVALID');
+        }
+        if ((string)$incidence['alcance_incidencia'] === 'WORKPLACE'
+            && ((int)($incidence['id_estacion'] ?? 0) !== $stationId || (int)($incidence['id_estacion'] ?? 0) < 1)) {
+            throw new RuntimeException('INCIDENCE_WORKPLACE_SCOPE_INVALID');
+        }
+
+        if ($policyId === null) {
+            if (!$applicationExists) {
+                throw new RuntimeException('INCIDENCE_POLICY_PROVENANCE_REQUIRED');
+            }
+            // Preserve already-materialized pre-addendum history. A new row
+            // without a pinned policy cannot create a new derived application.
+            return;
+        }
+
+        $canonicalTypes = [
+            'AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION',
+            'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION',
+        ];
+        $type = (string)($incidence['tipo_incidencia'] ?? '');
+        $createdBy = (int)($incidence['creado_por_usuario_id'] ?? 0);
+        $approvedBy = (int)($incidence['aprobado_por_usuario_id'] ?? 0);
+        $reason = trim((string)($incidence['motivo'] ?? ''));
+        $policyWorkplace = (int)($incidence['policy_workplace_id'] ?? 0);
+        $policyEffectiveFrom = (string)($incidence['policy_effective_from_local_date'] ?? '');
+        $rulesJson = $incidence['incidence_authorization_rules_json'] ?? null;
+
+        if (!in_array($type, $canonicalTypes, true)
+            || $createdBy < 1 || $approvedBy < 1
+            || $reason === '' || strlen($reason) > 2000
+            || $policyWorkplace !== $stationId
+            || $policyEffectiveFrom === ''
+            || $policyEffectiveFrom > (string)($incidence['fecha_inicio_local'] ?? '')) {
+            throw new RuntimeException('INCIDENCE_POLICY_PROVENANCE_INVALID');
+        }
+
+        try {
+            $rules = is_string($rulesJson) ? json_decode($rulesJson, true, 32, JSON_THROW_ON_ERROR) : null;
+        } catch (Throwable) {
+            $rules = null;
+        }
+        if (!is_array($rules) || array_is_list($rules) || count($rules) !== count($canonicalTypes)) {
+            throw new RuntimeException('INCIDENCE_AUTHORIZATION_RULES_INVALID');
+        }
+        foreach ($canonicalTypes as $canonicalType) {
+            if (!array_key_exists($canonicalType, $rules) || !is_bool($rules[$canonicalType])) {
+                throw new RuntimeException('INCIDENCE_AUTHORIZATION_RULES_INVALID');
+            }
+        }
+        foreach (array_keys($rules) as $ruleType) {
+            if (!in_array($ruleType, $canonicalTypes, true)) {
+                throw new RuntimeException('INCIDENCE_AUTHORIZATION_RULES_INVALID');
+            }
+        }
+        if ($rules[$type] === true && $createdBy === $approvedBy) {
+            throw new RuntimeException('INCIDENCE_DIRECTION_SEPARATION_REQUIRED');
+        }
+
+        // The pinned policy must be the version effective for this canonical
+        // locality on the incidence's effective local start date, not merely
+        // an unrelated existing row with a plausible id.
+        $stmtPolicy = $this->db->prepare('SELECT id FROM op_rh_v2_attendance_policy_versions
+            WHERE workplace_id = ? AND effective_from_local_date <= ?
+            ORDER BY effective_from_local_date DESC, policy_version DESC LIMIT 1 FOR UPDATE');
+        if (!$stmtPolicy) throw new RuntimeException('INCIDENCE_POLICY_LOOKUP_UNAVAILABLE');
+        $incidenceDate = (string)$incidence['fecha_inicio_local'];
+        $stmtPolicy->bind_param('is', $stationId, $incidenceDate);
+        if (!$stmtPolicy->execute()) { $stmtPolicy->close(); throw new RuntimeException('INCIDENCE_POLICY_LOOKUP_FAILED'); }
+        $effectivePolicy = $stmtPolicy->get_result()->fetch_assoc();
+        $stmtPolicy->close();
+        if (!$effectivePolicy || (int)$effectivePolicy['id'] !== (int)$policyId) {
+            throw new RuntimeException('INCIDENCE_POLICY_NOT_EFFECTIVE_FOR_SCOPE');
+        }
     }
 
     private function applyIncidenceRevisionToShifts(

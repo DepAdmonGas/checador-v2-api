@@ -39,6 +39,9 @@ class ShiftAssignmentService
         $esActivo = (int)($payload['es_activo'] ?? 1);
         $tipoAsignacion = strtoupper(trim((string)($payload['tipo_asignacion'] ?? 'HABITUAL')));
         if ($tipoAsignacion === '') $tipoAsignacion = 'HABITUAL';
+        $isAdministrativeException = ($payload['is_administrative_exception'] ?? false) === true;
+        $exceptionReason = is_string($payload['administrative_exception_reason'] ?? null)
+            ? trim($payload['administrative_exception_reason']) : '';
 
         $validDays = ['LUNES', 'MARTES', 'MIERCOLES', 'JUEVES', 'VIERNES', 'SABADO', 'DOMINGO'];
         if ($idPersonal <= 0 || $idEstacion <= 0 || !in_array($diaSemana, $validDays, true)) {
@@ -63,6 +66,9 @@ class ShiftAssignmentService
         }
         if ($esActivo !== 1) {
             throw new InvalidArgumentException('INVALID_ASSIGNMENT_SPECIFICATION: New schedule assignments must be active.');
+        }
+        if ($isAdministrativeException && ($actorUserId < 1 || $exceptionReason === '' || strlen($exceptionReason) > 2000)) {
+            throw new InvalidArgumentException('ADMINISTRATIVE_EXCEPTION_PROVENANCE_INVALID');
         }
 
         $this->db->begin_transaction();
@@ -138,14 +144,20 @@ class ShiftAssignmentService
                 throw new RuntimeException('DB_ERROR: Persisted assignment audit timestamps could not be read back.');
             }
 
-            // Audit log table
-            $stmtAuditLog = $this->db->prepare("INSERT INTO op_rh_v2_turnos_audit_log (entity_type, entity_id, operacion, id_usuario_actor, id_estacion, id_personal, tipo_asignacion, valido_desde, valido_hasta, id_plantilla, detalle_json, recorded_at_utc) VALUES ('ASSIGNMENT', ?, 'CREATE', ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())");
-            if ($stmtAuditLog) {
-                $detJson = json_encode(['id_personal' => $idPersonal, 'id_estacion' => $idEstacion, 'id_plantilla' => $idPlantilla, 'tipo_asignacion' => $tipoAsignacion, 'dia_semana' => $diaSemana, 'valido_desde' => $validoDesde, 'valido_hasta' => $validoHasta]);
-                $stmtAuditLog->bind_param("iiiisssis", $asigId, $actorUserId, $idEstacion, $idPersonal, $tipoAsignacion, $validoDesde, $validoHasta, $idPlantilla, $detJson);
-                $stmtAuditLog->execute();
-                $stmtAuditLog->close();
+            $auditDetail = [
+                'id_personal' => $idPersonal, 'id_estacion' => $idEstacion,
+                'id_plantilla' => $idPlantilla, 'tipo_asignacion' => $tipoAsignacion,
+                'dia_semana' => $diaSemana, 'valido_desde' => $validoDesde, 'valido_hasta' => $validoHasta,
+                'actor_user_id' => $actorUserId,
+            ];
+            if ($isAdministrativeException) {
+                $auditDetail['administrative_exception'] = 'RETROSPECTIVE_SCHEDULE_CREATE';
+                $auditDetail['administrative_exception_reason'] = $exceptionReason;
             }
+            $audit = $this->insertAssignmentAudit(
+                $asigId, 'CREATE', $actorUserId, $idEstacion, $idPersonal, $tipoAsignacion,
+                $validoDesde, $validoHasta, $idPlantilla, $this->encodeAuditDetail($auditDetail)
+            );
 
             $this->db->commit();
 
@@ -161,6 +173,7 @@ class ShiftAssignmentService
                 'es_activo' => $esActivo,
                 'creado_at' => (string) $auditRow['creado_at'],
                 'registrado_at_utc' => (string) $auditRow['registrado_at_utc'],
+                'audit' => $audit,
             ];
         } catch (Throwable $e) {
             $this->db->rollback();
@@ -171,16 +184,27 @@ class ShiftAssignmentService
     /**
      * Close an active assignment effective on a given date.
      */
-    public function closeAssignment(int $assignmentId, ?string $effectiveCloseDate = null, ?array $expectedState = null): array
+    public function closeAssignment(
+        int $assignmentId,
+        ?string $effectiveCloseDate = null,
+        ?array $expectedState = null,
+        int $actorUserId = 0,
+        ?string $administrativeExceptionReason = null,
+        bool $isAdministrativeException = false
+    ): array
     {
         $closeDate = $effectiveCloseDate !== null ? trim($effectiveCloseDate) : date('Y-m-d');
         if (!self::isValidCivilDate($closeDate)) {
             throw new InvalidArgumentException("INVALID_EFFECTIVE_INTERVAL: effectiveCloseDate must be YYYY-MM-DD.");
         }
+        $exceptionReason = trim((string)$administrativeExceptionReason);
+        if ($isAdministrativeException && ($actorUserId < 1 || $exceptionReason === '' || strlen($exceptionReason) > 2000 || $expectedState === null)) {
+            throw new InvalidArgumentException('ADMINISTRATIVE_EXCEPTION_PROVENANCE_INVALID');
+        }
 
         $this->db->begin_transaction();
         try {
-            $stmt = $this->db->prepare("SELECT id, id_personal, id_estacion, id_plantilla, dia_semana, valido_desde, valido_hasta, es_activo FROM op_rh_v2_turnos_asignaciones WHERE id = ? FOR UPDATE");
+            $stmt = $this->db->prepare("SELECT id, id_personal, id_estacion, id_plantilla, tipo_asignacion, dia_semana, valido_desde, valido_hasta, es_activo FROM op_rh_v2_turnos_asignaciones WHERE id = ? FOR UPDATE");
             $stmt->bind_param("i", $assignmentId);
             $stmt->execute();
             $res = $stmt->get_result();
@@ -216,19 +240,37 @@ class ShiftAssignmentService
                 $closeDate
             );
 
-            $stmtUpd = $this->db->prepare("UPDATE op_rh_v2_turnos_asignaciones SET valido_hasta = ?, es_activo = 0 WHERE id = ? AND es_activo = 1");
-            $stmtUpd->bind_param("si", $closeDate, $assignmentId);
+            $stmtUpd = $this->db->prepare("UPDATE op_rh_v2_turnos_asignaciones SET valido_hasta = ?, es_activo = 0, actualizado_por_usuario_id = ?, motivo = COALESCE(?, motivo) WHERE id = ? AND es_activo = 1");
+            $actor = $actorUserId > 0 ? $actorUserId : null;
+            $reason = $isAdministrativeException ? $exceptionReason : null;
+            $stmtUpd->bind_param("sisi", $closeDate, $actor, $reason, $assignmentId);
             if (!$stmtUpd->execute() || $stmtUpd->affected_rows !== 1) {
                 $stmtUpd->close();
                 throw new RuntimeException('ASSIGNMENT_VERSION_CONFLICT: Assignment changed during close.');
             }
             $stmtUpd->close();
 
+            $detail = [
+                'operation' => 'CLOSE', 'actor_user_id' => $actorUserId,
+                'previous' => ['valido_desde' => (string)$asig['valido_desde'], 'valido_hasta' => $asig['valido_hasta']],
+                'effective_close_date' => $closeDate,
+            ];
+            if ($isAdministrativeException) {
+                $detail['administrative_exception'] = 'RETROSPECTIVE_SCHEDULE_CLOSE';
+                $detail['administrative_exception_reason'] = $exceptionReason;
+                $detail['expected_version'] = $expectedState;
+            }
+            $audit = $this->insertAssignmentAudit(
+                $assignmentId, 'CLOSE', $actorUserId, (int)$asig['id_estacion'], (int)$asig['id_personal'],
+                (string)($asig['tipo_asignacion'] ?? 'HABITUAL'), (string)$asig['valido_desde'], $closeDate,
+                $asig['id_plantilla'] === null ? null : (int)$asig['id_plantilla'], $this->encodeAuditDetail($detail)
+            );
+
             $this->db->commit();
 
             $asig['valido_hasta'] = $closeDate;
             $asig['es_activo'] = 0;
-            return self::normalizeAssignment($asig) + ['idempotent' => false];
+            return self::normalizeAssignment($asig) + ['idempotent' => false, 'audit' => $audit];
         } catch (Throwable $e) {
             $this->db->rollback();
             throw $e;
@@ -248,6 +290,9 @@ class ShiftAssignmentService
         $templateId = ($replacement['id_plantilla'] ?? null) === null ? null : (int) $replacement['id_plantilla'];
         $replacementTo = isset($replacement['valido_hasta']) && $replacement['valido_hasta'] !== ''
             ? trim((string) $replacement['valido_hasta']) : null;
+        $isAdministrativeException = ($replacement['is_administrative_exception'] ?? false) === true;
+        $exceptionReason = is_string($replacement['administrative_exception_reason'] ?? null)
+            ? trim($replacement['administrative_exception_reason']) : '';
         if ($assignmentId < 1 || !self::isValidCivilDate($closeDate)
             || ($replacementTo !== null && !self::isValidCivilDate($replacementTo))
             || ($replacementTo !== null && $replacementTo <= $closeDate)
@@ -257,6 +302,9 @@ class ShiftAssignmentService
             || ($expectedState['valido_hasta'] !== null && !self::isValidCivilDate((string) $expectedState['valido_hasta']))
             || $actorUserId < 1) {
             throw new InvalidArgumentException('INVALID_EFFECTIVE_INTERVAL: Replacement interval or expected source version is invalid.');
+        }
+        if ($isAdministrativeException && ($exceptionReason === '' || strlen($exceptionReason) > 2000)) {
+            throw new InvalidArgumentException('ADMINISTRATIVE_EXCEPTION_PROVENANCE_INVALID');
         }
 
         $this->db->begin_transaction();
@@ -342,6 +390,13 @@ class ShiftAssignmentService
                 ],
                 'actor_user_id' => $actorUserId,
             ]);
+            if ($isAdministrativeException) {
+                $detail = json_decode($sourceAuditDetail, true, 32, JSON_THROW_ON_ERROR);
+                $detail['administrative_exception'] = 'RETROSPECTIVE_SCHEDULE_REPLACE';
+                $detail['administrative_exception_reason'] = $exceptionReason;
+                $detail['expected_version'] = $expectedState;
+                $sourceAuditDetail = $this->encodeAuditDetail($detail);
+            }
             $closeAudit = $this->insertAssignmentAudit(
                 $assignmentId,
                 'CLOSE',
@@ -369,6 +424,13 @@ class ShiftAssignmentService
                 ],
                 'actor_user_id' => $actorUserId,
             ]);
+            if ($isAdministrativeException) {
+                $detail = json_decode($replacementAuditDetail, true, 32, JSON_THROW_ON_ERROR);
+                $detail['administrative_exception'] = 'RETROSPECTIVE_SCHEDULE_REPLACE';
+                $detail['administrative_exception_reason'] = $exceptionReason;
+                $detail['expected_version'] = $expectedState;
+                $replacementAuditDetail = $this->encodeAuditDetail($detail);
+            }
             $replacementAudit = $this->insertAssignmentAudit(
                 $replacementId,
                 'REPLACE',

@@ -355,6 +355,7 @@ $assert($directorRead['status']===200 && ($directorRead['json']['data']['policy'
 $auditCount=(int)$db->query("SELECT COUNT(*) total FROM op_rh_v2_m11_configuration_audit WHERE permission_key='checador.configuracion.incidencias_autorizacion.editar' AND action='INCIDENCE_RULES_VERSIONED'")->fetch_assoc()['total'];
 $assert($auditCount===1,'rule configuration is recorded in existing M11 audit table');
 require __DIR__ . '/v2_b02_late_exit_http_integration_tests.php';
+require __DIR__ . '/v2_prompt05_http_acceptance_tests.php';
 $db->close();
 
 echo 'T11_ASSERTIONS=' . $assertions . PHP_EOL;

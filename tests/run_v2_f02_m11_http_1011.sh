@@ -5,9 +5,11 @@ root=$(mktemp -d /tmp/checador-batch-validation-XXXXXXXX)
 name="checador-f01-env-$$"
 HTTP_PID=''
 HTTP_PID_B=''
+HTTP_PID_C=''
 cleanup() {
   local rc=$?
-  for pid in "$HTTP_PID" "$HTTP_PID_B"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
+  for pid in "$HTTP_PID" "$HTTP_PID_B" "$HTTP_PID_C"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
+  if (( rc != 0 )); then for log in "$root/http.log" "$root/http-b.log" "$root/http-c.log"; do if [[ -f "$log" ]]; then echo "--- $(basename "$log") ---"; tail -n 40 "$log"; fi; done; fi
   if (( rc != 0 )); then podman logs --tail 30 "$name" 2>&1 || true; fi
   podman rm -f "$name" >/dev/null 2>&1 || true
   if [[ "$root" =~ ^/tmp/checador-batch-validation-[A-Za-z0-9]+$ && "$(realpath "$root")" == "$root" && "$(stat -c %u "$root")" == "$(id -u)" ]]; then
@@ -58,6 +60,9 @@ for migration in \
   migraciones/v2/2026_10_07_000002_create_v2_journey_calculation_tables.sql \
   migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql \
   migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql \
+  migraciones/v2/2026_12_04_000001_add_durable_human_falta_attribution.sql \
+  migraciones/v2/2026_12_07_000001_add_incidence_authorization_policy_provenance.sql \
+  migraciones/v2/2026_12_07_000002_grant_m11_incidence_authorization_rules_direction.sql \
   migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql \
   migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql \
   migraciones/v2/2026_10_01_000001_create_v2_temporary_access_tables.sql \
@@ -66,14 +71,47 @@ for migration in \
   mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < "$migration" >/dev/null
 done
 mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 -e 'ALTER TABLE tb_modulos_config ADD COLUMN departamentos_soportados TEXT NULL'
+mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < migraciones/v2/2026_12_07_000003_grant_rest_day_exception_direction.sql
+
+# Ephemeral least-privilege account for the persisted daily/weekly read API.
+# The fixture can select canonical authorization, schedule, calculation,
+# punch, policy, incidence and timezone sources, but has no write privileges.
+readonly_user='prompt05_api_reader'
+readonly_pass='synthetic-prompt05-readonly'
+mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 <<SQL
+CREATE USER '$readonly_user'@'localhost' IDENTIFIED BY '$readonly_pass';
+GRANT SELECT ON checador_batch_isolated_v1.tb_usuarios TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_permission_grants TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.tb_modulos_config TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.tb_estaciones TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_localidades TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_personal TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.tb_multiestacion_usuario TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.tb_multiestacion_puesto TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_localidades_zonas_horarias TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_calculos_jornada TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_jornadas_programadas TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_turnos_plantillas TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_pareos_segmentos TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_marcaciones_crudas TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_calculos_segmentos TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_pareos_marcaciones_asociadas TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_incidencias_aplicaciones TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_incidencias_revisiones TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_incidencias_maestro TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_attendance_policy_versions TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_evaluaciones_administrativas TO '$readonly_user'@'localhost';
+GRANT SELECT ON checador_batch_isolated_v1.op_rh_v2_evaluaciones_incidencias TO '$readonly_user'@'localhost';
+SQL
 
 HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 HTTP_PORT_B="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+HTTP_PORT_C="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
-export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT" CHECADOR_TEST_HTTP_BASE_B="http://127.0.0.1:$HTTP_PORT_B"
+export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT" CHECADOR_TEST_HTTP_BASE_B="http://127.0.0.1:$HTTP_PORT_B" CHECADOR_TEST_HTTP_BASE_C="http://127.0.0.1:$HTTP_PORT_C" CHECADOR_P07_DB_USER="$readonly_user" CHECADOR_P07_DB_PASS="$readonly_pass"
 export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
-export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1
+export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1 CHECADOR_M03_API_ASSIGNMENT_WRITES_ENABLED=1
 export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
 export CHECADOR_TEMPORARY_DIRECT_ENABLED=1 CHECADOR_TEMPORARY_PIN_ONLY_ENABLED=1
 export CHECADOR_TEMPORARY_PIN_LOOKUP_ACTIVE_KEY_ID=pin-fixture
@@ -84,6 +122,9 @@ php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT" -t "$
 HTTP_PID=$!
 php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT_B" -t "$PWD" "$PWD/index.php" >"$TROOT/http-b.log" 2>&1 &
 HTTP_PID_B=$!
+env DB_HOST=localhost DB_PORT=3306 DB_USER="$readonly_user" DB_PASS="$readonly_pass" DB_NAME=checador_batch_isolated_v1 JWT_SECRET="$JWT_SECRET" APP_ENV="$APP_ENV" CHECADOR_TEST_HTTP_BASE_C="http://127.0.0.1:$HTTP_PORT_C" CHECADOR_M03_API_ASSIGNMENT_WRITES_ENABLED=0 \
+  php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT_C" -t "$PWD" "$PWD/index.php" >"$TROOT/http-c.log" 2>&1 &
+HTTP_PID_C=$!
 for _ in {1..100}; do
   if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$HTTP_PID" 2>/dev/null; then echo 'BLOCKED: loopback API server did not start'; exit 2; fi
@@ -92,6 +133,11 @@ done
 for _ in {1..100}; do
   if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT_B),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$HTTP_PID_B" 2>/dev/null; then echo 'BLOCKED: second loopback API server did not start'; exit 2; fi
+  sleep .1
+done
+for _ in {1..100}; do
+  if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT_C),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
+  if ! kill -0 "$HTTP_PID_C" 2>/dev/null; then echo 'BLOCKED: read-only loopback API server did not start'; exit 2; fi
   sleep .1
 done
 php -d mysqli.default_socket="$TROOT/mysql.sock" tests/v2_m11_policy_http_tests.php

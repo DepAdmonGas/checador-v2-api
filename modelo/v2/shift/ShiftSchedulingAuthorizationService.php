@@ -9,12 +9,13 @@ final class ShiftSchedulingAuthorizationService
 {
     public const READ = 'checador.programacion.leer';
     public const EDIT = 'checador.programacion.editar';
+    public const EXCEPTION_EDIT = 'checador.programacion.excepcion_descanso.editar';
     public const TEMPLATE_ADMIN = 'checador.plantillas.administrar';
     public const STATION_TEMPLATE_ADMIN = 'checador.turnos.estacion.administrar';
     private const PALO_SOLO_LOCALITY_ID = 2;
     private const AUTOLAVADO_LOCALITY_ID = 9;
 
-    private const PERMISSIONS = [self::READ, self::EDIT, self::TEMPLATE_ADMIN, self::STATION_TEMPLATE_ADMIN];
+    private const PERMISSIONS = [self::READ, self::EDIT, self::EXCEPTION_EDIT, self::TEMPLATE_ADMIN, self::STATION_TEMPLATE_ADMIN];
     private const SCOPE_MODULE = 'biometricos';
 
     /**
@@ -231,6 +232,7 @@ final class ShiftSchedulingAuthorizationService
         return match ($permission) {
             self::READ => in_array($positionId, [6, 13], true),
             self::EDIT => $positionId === 6,
+            self::EXCEPTION_EDIT => $positionId === Portal3JwtAuthHelper::DIRECCION_OPERACIONES_PUESTO_ID,
             self::TEMPLATE_ADMIN => $positionId > 0 && $positionId !== 6,
             self::STATION_TEMPLATE_ADMIN => $positionId === 6,
             default => false,

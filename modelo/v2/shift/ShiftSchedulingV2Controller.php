@@ -13,6 +13,7 @@ require_once __DIR__ . '/ShiftAssignmentReadSnapshotService.php';
 require_once __DIR__ . '/ShiftSchedulingAuthorizationService.php';
 require_once __DIR__ . '/ShiftWorkerMembershipService.php';
 require_once __DIR__ . '/ScheduleResolutionService.php';
+require_once __DIR__ . '/WorkplaceTimezoneAuthorityService.php';
 require_once __DIR__ . '/ScheduledShiftMaterializationService.php';
 require_once __DIR__ . '/ShiftAssignmentWriteCutover.php';
 require_once __DIR__ . '/ShiftTemplateStationWriteCutover.php';
@@ -209,7 +210,6 @@ class ShiftSchedulingV2Controller
             $this->sendJsonError('M03_ASSIGNMENT_WRITES_DISABLED', 'Las escrituras M03 de asignaciones están deshabilitadas durante el corte de transporte.', 503);
             return;
         }
-        $authz = $this->authorizeScheduleWrite();
         $payload = json_decode(file_get_contents('php://input'), true);
         if (!is_array($payload)) {
             $this->sendJsonError('INVALID_ASSIGNMENT_SPECIFICATION', 'JSON payload required', 400);
@@ -217,6 +217,8 @@ class ShiftSchedulingV2Controller
         }
 
         $idEstacion = (int)($payload['id_estacion'] ?? 0);
+        $validoDesde = is_string($payload['valido_desde'] ?? null) ? trim($payload['valido_desde']) : '';
+        $authz = $this->authorizeAssignmentMutation($idEstacion, $validoDesde, $payload, false);
         if (!in_array($idEstacion, $authz['authorized_stations'], true)) {
             $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', "Station ID {$idEstacion} is outside authorized ACL scope.", 403);
             return;
@@ -224,6 +226,11 @@ class ShiftSchedulingV2Controller
 
         try {
             $actorUserId = (int)($authz['user_id'] ?? 0);
+            unset($payload['is_administrative_exception'], $payload['administrative_exception_reason']);
+            if (($authz['is_administrative_exception'] ?? false) === true) {
+                $payload['is_administrative_exception'] = true;
+                $payload['administrative_exception_reason'] = (string)$authz['administrative_exception_reason'];
+            }
             $result = $this->assignmentService->createAssignment($payload, $actorUserId);
             $this->sendJsonSuccess($result, 201);
         } catch (InvalidArgumentException $e) {
@@ -248,14 +255,9 @@ class ShiftSchedulingV2Controller
             $this->sendJsonError('M03_ASSIGNMENT_WRITES_DISABLED', 'Las escrituras M03 de asignaciones están deshabilitadas durante el corte de transporte.', 503);
             return;
         }
-        $authz = $this->authorizeScheduleWrite();
         $assignmentStation = $this->resolveAssignmentStation($assignmentId);
         if ($assignmentStation === null) {
             $this->sendJsonError('NOT_FOUND', "Assignment ID {$assignmentId} not found.", 404);
-            return;
-        }
-        if (!in_array($assignmentStation, $authz['authorized_stations'], true)) {
-            $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', "Assignment ID {$assignmentId} is outside authorized ACL scope.", 403);
             return;
         }
         $payload = json_decode(file_get_contents('php://input'), true);
@@ -265,6 +267,7 @@ class ShiftSchedulingV2Controller
         }
         $closeDate = isset($payload['effective_close_date']) && is_string($payload['effective_close_date'])
             ? trim($payload['effective_close_date']) : null;
+        $effectiveDate = $closeDate ?? $this->stationLocalToday($assignmentStation);
         $expected = null;
         if (array_key_exists('expected_valido_desde', $payload) && array_key_exists('expected_valido_hasta', $payload)) {
             $expected = [
@@ -273,8 +276,23 @@ class ShiftSchedulingV2Controller
             ];
         }
 
+        $authz = $this->authorizeAssignmentMutation($assignmentStation, $effectiveDate, $payload, true);
+        if (($authz['is_administrative_exception'] ?? false) && $expected === null) {
+            $this->sendJsonError('EXPECTED_ASSIGNMENT_VERSION_REQUIRED', 'Las excepciones retrospectivas requieren la versión esperada de la asignación.', 428);
+        }
+        if (!in_array($assignmentStation, $authz['authorized_stations'], true)) {
+            $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', "Assignment ID {$assignmentId} is outside authorized ACL scope.", 403);
+        }
+
         try {
-            $result = $this->assignmentService->closeAssignment($assignmentId, $closeDate, $expected);
+            $result = $this->assignmentService->closeAssignment(
+                $assignmentId,
+                $closeDate,
+                $expected,
+                (int)($authz['user_id'] ?? 0),
+                isset($authz['administrative_exception_reason']) ? (string)$authz['administrative_exception_reason'] : null,
+                (bool)($authz['is_administrative_exception'] ?? false)
+            );
             $this->sendJsonSuccess($result, 200);
         } catch (InvalidArgumentException $e) {
             if (strpos($e->getMessage(), 'NOT_FOUND') !== false) {
@@ -298,14 +316,9 @@ class ShiftSchedulingV2Controller
             $this->sendJsonError('M03_ASSIGNMENT_WRITES_DISABLED', 'Las escrituras M03 de asignaciones están deshabilitadas durante el corte de transporte.', 503);
             return;
         }
-        $authz = $this->authorizeScheduleWrite();
         $identity = $this->resolveAssignmentIdentity($assignmentId);
         if ($identity === null) {
             $this->sendJsonError('NOT_FOUND', 'Assignment not found.', 404);
-            return;
-        }
-        if (!in_array((int)$identity['id_estacion'], $authz['authorized_stations'], true)) {
-            $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', 'La asignación está fuera del alcance autorizado.', 403);
             return;
         }
         $payload = json_decode(file_get_contents('php://input'), true);
@@ -328,11 +341,25 @@ class ShiftSchedulingV2Controller
             $this->sendJsonError('INVALID_ASSIGNMENT_SPECIFICATION', 'La vigencia final no es válida.', 400);
             return;
         }
+        $authz = $this->authorizeAssignmentMutation(
+            (int)$identity['id_estacion'],
+            trim($payload['effective_close_date']),
+            $payload,
+            true
+        );
+        if (!in_array((int)$identity['id_estacion'], $authz['authorized_stations'], true)) {
+            $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', 'La asignación está fuera del alcance autorizado.', 403);
+        }
         try {
+            $replacement = ['id_plantilla' => $templateId === false ? null : ($templateId === null ? null : (int)$templateId), 'valido_hasta' => $replacementTo];
+            if (($authz['is_administrative_exception'] ?? false) === true) {
+                $replacement['is_administrative_exception'] = true;
+                $replacement['administrative_exception_reason'] = (string)$authz['administrative_exception_reason'];
+            }
             $result = $this->assignmentService->replaceAssignment(
                 $assignmentId,
                 trim($payload['effective_close_date']),
-                ['id_plantilla' => $templateId === false ? null : ($templateId === null ? null : (int)$templateId), 'valido_hasta' => $replacementTo],
+                $replacement,
                 ['valido_desde' => $payload['expected_valido_desde'], 'valido_hasta' => $payload['expected_valido_hasta']],
                 (int) ($authz['user_id'] ?? 0)
             );
@@ -671,6 +698,73 @@ class ShiftSchedulingV2Controller
         return $this->authorizeSpecificCapability(ShiftSchedulingAuthorizationService::EDIT, true);
     }
 
+    /** Ordinary schedule changes stay under EDIT; changes effective today or earlier require Direction's distinct exception ACL. */
+    private function authorizeAssignmentMutation(int $stationId, string $effectiveDate, array $payload, bool $requiresExpectedVersion): array
+    {
+        if ($stationId < 1 || !ShiftAssignmentService::isValidCivilDate($effectiveDate)) {
+            $this->sendJsonError('INVALID_EFFECTIVE_INTERVAL', 'La fecha efectiva o estación no es válida.', 400);
+        }
+        $today = $this->stationLocalToday($stationId);
+        $isException = $effectiveDate <= $today;
+        if (!$isException) {
+            $authz = $this->authorizeScheduleWrite();
+        } else {
+            $reason = is_string($payload['administrative_exception_reason'] ?? null)
+                ? trim($payload['administrative_exception_reason']) : '';
+            if ($reason === '' || strlen($reason) > 2000) {
+                $this->sendJsonError('ADMINISTRATIVE_EXCEPTION_REASON_REQUIRED', 'Las modificaciones retrospectivas requieren un motivo específico de Dirección.', 400);
+            }
+            if ($requiresExpectedVersion
+                && (!array_key_exists('expected_valido_desde', $payload) || !array_key_exists('expected_valido_hasta', $payload))) {
+                $this->sendJsonError('EXPECTED_ASSIGNMENT_VERSION_REQUIRED', 'Las excepciones retrospectivas requieren la versión esperada de la asignación.', 428);
+            }
+            $authz = $this->authorizeSpecificCapability(ShiftSchedulingAuthorizationService::EXCEPTION_EDIT, true);
+            $authz['is_administrative_exception'] = true;
+            $authz['administrative_exception_reason'] = $reason;
+        }
+        if (!in_array($stationId, array_values(array_map('intval', $authz['authorized_stations'] ?? [])), true)) {
+            $this->sendJsonError('UNAUTHORIZED_STATION_ACCESS', 'La estación está fuera del alcance administrativo autorizado.', 403);
+        }
+        return $authz;
+    }
+
+    /** Resolve today's local date from a single effective canonical timezone mapping. */
+    private function stationLocalToday(int $stationId): string
+    {
+        $classBD = new BD();
+        $connection = $classBD->conectarBD();
+        try {
+            $stmt = $connection->prepare('SELECT timezone_iana, valido_desde, valido_hasta, UTC_TIMESTAMP() now_utc
+                FROM op_rh_v2_localidades_zonas_horarias WHERE id_localidad = ? ORDER BY valido_desde');
+            if (!$stmt) throw new RuntimeException('WORKPLACE_TIMEZONE_UNRESOLVED');
+            $stmt->bind_param('i', $stationId);
+            if (!$stmt->execute()) throw new RuntimeException('WORKPLACE_TIMEZONE_UNRESOLVED');
+            $result = $stmt->get_result();
+            $rows = [];
+            while ($row = $result->fetch_assoc()) $rows[] = $row;
+            $stmt->close();
+            $matches = [];
+            foreach ($rows as $row) {
+                $timezone = (string)$row['timezone_iana'];
+                $authority = new WorkplaceTimezoneAuthorityService($connection);
+                if (!$authority->isCanonicalIana($timezone)) continue;
+                $nowUtc = new DateTimeImmutable((string)$row['now_utc'], new DateTimeZone('UTC'));
+                $localDate = $nowUtc->setTimezone(new DateTimeZone($timezone))->format('Y-m-d');
+                if ((string)$row['valido_desde'] <= $localDate
+                    && ($row['valido_hasta'] === null || $localDate < (string)$row['valido_hasta'])) {
+                    $matches[] = [$timezone, $localDate];
+                }
+            }
+            if (count($matches) !== 1) throw new RuntimeException('WORKPLACE_TIMEZONE_UNRESOLVED');
+            return (string)$matches[0][1];
+        } catch (Throwable $e) {
+            Portal3JwtAuthHelper::logAuthDependencyFailure('shift_scheduling.exception_local_date', $e);
+            $this->sendJsonError('WORKPLACE_TIMEZONE_UNRESOLVED', 'No se pudo resolver de forma inequívoca la fecha local de la estación.', 503);
+        } finally {
+            $classBD->desconectarBD($connection);
+        }
+    }
+
     /** Global templates remain a separate RH/admin capability. */
     private function authorizeTemplateAdministration(): array
     {
@@ -832,6 +926,7 @@ class ShiftSchedulingV2Controller
             $this->sendJsonError($authz['status'], $authz['error'], $authz['code']);
         }
         $authz['user_id'] = (int)($auth['user_id'] ?? 0);
+        $authz['position_id'] = (int)($auth['id_puesto'] ?? 0);
         return $authz;
     }
 

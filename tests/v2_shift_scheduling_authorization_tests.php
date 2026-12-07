@@ -20,6 +20,9 @@ $assert(ShiftSchedulingAuthorizationService::positionCanUseCapability(6, ShiftSc
 $assert(ShiftSchedulingAuthorizationService::positionCanUseCapability(6, ShiftSchedulingAuthorizationService::EDIT), 'SA02 manager edit');
 $assert(ShiftSchedulingAuthorizationService::positionCanUseCapability(13, ShiftSchedulingAuthorizationService::READ), 'SA03 direction read');
 $assert(!ShiftSchedulingAuthorizationService::positionCanUseCapability(13, ShiftSchedulingAuthorizationService::EDIT), 'SA04 direction remains read-only');
+$assert(ShiftSchedulingAuthorizationService::positionCanUseCapability(13, ShiftSchedulingAuthorizationService::EXCEPTION_EDIT), 'SA24 direction has the separate retrospective exception capability');
+$assert(!ShiftSchedulingAuthorizationService::positionCanUseCapability(6, ShiftSchedulingAuthorizationService::EXCEPTION_EDIT), 'SA25 manager cannot use retrospective exception capability');
+$assert(!ShiftSchedulingAuthorizationService::positionCanUseCapability(5, ShiftSchedulingAuthorizationService::EXCEPTION_EDIT), 'SA26 unrelated role cannot use retrospective exception capability');
 $assert(!ShiftSchedulingAuthorizationService::positionCanUseCapability(5, ShiftSchedulingAuthorizationService::EDIT), 'SA05 unrelated role cannot edit scheduling');
 $assert(!ShiftSchedulingAuthorizationService::positionCanUseCapability(6, 'biometricos.editar'), 'SA06 broad ACL cannot be requested through scheduling capability');
 $assert(ShiftSchedulingAuthorizationService::positionCanUseCapability(99, ShiftSchedulingAuthorizationService::TEMPLATE_ADMIN), 'SA07 template administration remains a separately granted capability');
