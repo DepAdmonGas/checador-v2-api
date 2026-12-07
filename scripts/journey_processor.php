@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 // The service configuration must explicitly opt in to writes; default is disabled.
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+require_once __DIR__.'/JourneyBatchProcessor.php';
+$diagnosticStage = 'cli_arguments';
+$diagnosticScope = [];
 if ($argc === 2 && $argv[1] === '--help') {
     echo "Usage: php scripts/journey_processor.php --dry-run|--execute --config=FILE --station=N --worker=N --date=YYYY-MM-DD\n       php scripts/journey_processor.php --batch-dry-run|--batch-execute --config=FILE\n";
     exit(0);
@@ -10,7 +13,7 @@ if ($argc === 2 && $argv[1] === '--help') {
 try {
     $opts = getopt('', ['dry-run', 'execute', 'batch-dry-run', 'batch-execute', 'config:', 'station:', 'worker:', 'date:']);
     if (isset($opts['batch-dry-run']) || isset($opts['batch-execute'])) {
-        require_once __DIR__.'/JourneyBatchProcessor.php';
+        $diagnosticStage = 'batch_cli';
         require_once __DIR__.'/journey_batch_runtime.php';
         exit(journeyBatchMain($opts,$argc));
     }
@@ -29,6 +32,8 @@ try {
     if (!$worker || !$station || !is_string($date) || !preg_match('/\A\d{4}-\d{2}-\d{2}\z/D', $date)) throw new RuntimeException('INVALID_SCOPE');
     [$y, $m, $d] = array_map('intval', explode('-', $date));
     if (!checkdate($m, $d, $y)) throw new RuntimeException('INVALID_SCOPE');
+    $diagnosticScope = ['worker' => (int)$worker, 'station' => (int)$station, 'date' => $date];
+    $diagnosticStage = 'config_validation';
     if (!is_array($config)) throw new RuntimeException('SERVICE_SCOPE_DENIED');
     require_once __DIR__.'/JourneyEnvironmentProfile.php';
     JourneyEnvironmentProfile::validate($config, posix_geteuid(), $station);
@@ -37,6 +42,7 @@ try {
     $isPreprod = ($config['environment'] ?? 'development') === 'preprod';
     $isE2e = !$isPreprod && getenv('APP_ENV') === 'test' && getenv('CHECADOR_E2E_ISOLATED') === '1' && getenv('DB_HOST') === 'localhost' && getenv('DB_NAME') === 'checador_batch_isolated_v1';
     if (!$isPreprod && !$isE2e && (!in_array(getenv('DB_HOST'), ['localhost','127.0.0.1','::1'], true) || getenv('DB_NAME') !== 'bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+    $diagnosticStage = 'database_connect';
     require_once __DIR__ . '/../modelo/BD.php';
     require_once __DIR__ . '/../modelo/v2/shift/ScheduleResolutionService.php';
     if ($isPreprod) {
@@ -51,6 +57,7 @@ try {
             if (!str_contains(strtolower($db->host_info),'socket') || !ChecadorE2EIsolation::verify($row, (string)getenv('JOURNEY_BATCH_TEST_SOCKET'))) throw new RuntimeException('DATABASE_SCOPE_DENIED');
         } elseif (($databaseIdentity['database_name']??null)!=='bd_admongas') throw new RuntimeException('DATABASE_SCOPE_DENIED');
     }
+    $diagnosticStage = 'utc_session';
     JourneyEnvironmentProfile::requireUtcSession($db);
     if (isset($opts['execute'])) {
         $schedule = (new ScheduleResolutionService($db))->resolveSchedule($worker, $station, $date);
@@ -68,10 +75,11 @@ try {
         exit(0);
     }
     require_once __DIR__.'/journey_batch_runtime.php';
+    $diagnosticStage = 'dry_run';
     echo json_encode(journeyProcessorDryRun($db,$worker,$station,$date,$coverageAuthorizationContext), JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
     $db->close();
 } catch (Throwable $e) {
-    $safe = ['BATCH_EXECUTION_DISABLED','BATCH_ALREADY_RUNNING','BATCH_STATE_DIRECTORY_DENIED','BATCH_STATE_INVALID','BATCH_STATE_DENIED','BATCH_STATE_LOCK_DENIED','BATCH_STATE_WRITE_FAILED','BATCH_LOCAL_DATE_UNAVAILABLE','BATCH_READ_FAILED','BATCH_SNAPSHOT_UNAVAILABLE','DATABASE_SCOPE_DENIED','INVALID_CONFIG_PERMISSIONS','INVALID_BATCH_OPTIONS','J1_V11_TARGET_UNAVAILABLE','J1_SNAPSHOT_UNAVAILABLE','J1_EVALUATION_READ_FAILED','J1_POLICY_INVALID','J1_POLICY_SCHEMA_UNAVAILABLE','J1_ASSIGNMENT_READ_FAILED','J1_CANDIDATE_READ_FAILED','J1_LEVEL2_READ_FAILED','J1_PREVIEW_PUNCH_READ_FAILED','J1_SCHEDULE_UNRESOLVED','J1_SEGMENT_ORDER_UNVERIFIED','J1_NORMALIZATION_INVALID','J1_V11_PERSISTENCE_DISABLED'];
-    $code=in_array($e->getMessage(),$safe,true)?$e->getMessage():'PROCESSOR_DENIED_OR_UNAVAILABLE';
-    fwrite(STDERR,$code.PHP_EOL); exit(2);
+    $diagnostic = JourneyBatchProcessor::failureDiagnostic($e, $diagnosticScope, $diagnosticStage);
+    fwrite(STDERR, json_encode(['status' => 'ERROR', 'diagnostic' => $diagnostic], JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL);
+    exit(2);
 }

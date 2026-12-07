@@ -28,6 +28,20 @@ check(JourneyBatchProcessor::decision($preview('BLOCKED',false))['status']==='BL
 check(JourneyBatchProcessor::decision(['reason'=>'INPUT_CHANGES_NOT_VERIFIED'])['status']==='BLOCKED','legacy remains fail-closed');
 $scopes=array_slice($all,0,3); $processed=JourneyBatchProcessor::process($scopes,static function($s){if($s['worker']===2)throw new RuntimeException('FAILURE');return ['status'=>'UP_TO_DATE'];});
 check(array_column($processed,'status')===['UP_TO_DATE','RETRY_NEXT_CYCLE','UP_TO_DATE'],'failed item does not stop following items');
+$preflight = new JourneyBatchPreflightBlocked(['reason'=>'J1_WINDOW_NOT_CLOSED','blockers'=>['J1_WINDOW_NOT_CLOSED']]);
+$wrapped = new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT', 0, $preflight);
+$diagnostic = JourneyBatchProcessor::failureDiagnostic($wrapped,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
+check($diagnostic['stage']==='batch_preflight'&&$diagnostic['worker']===565&&$diagnostic['station']===1&&$diagnostic['date']==='2026-12-04','failure diagnostic retains stage and candidate identity');
+check($diagnostic['domain_code']==='J1_WINDOW_NOT_CLOSED'&&$diagnostic['preflight']['blockers']===['J1_WINDOW_NOT_CLOSED'],'typed preflight reason and blockers are retained');
+$sqlFailure = new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,new mysqli_sql_exception('SELECT password=must-not-appear',1142));
+$sqlDiagnostic = JourneyBatchProcessor::failureDiagnostic($sqlFailure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
+$sqlJson = json_encode($sqlDiagnostic,JSON_THROW_ON_ERROR);
+check($sqlDiagnostic['domain_code']==='DATABASE_EXCEPTION'&&$sqlDiagnostic['mariadb_errno']===1142&&preg_match('/\A[A-Z0-9]{5}\z/D',(string)$sqlDiagnostic['sqlstate'])===1,'SQLSTATE and MariaDB errno are exposed without query text');
+check(!str_contains($sqlJson,'must-not-appear')&&!str_contains($sqlJson,'password=')&&$sqlDiagnostic['exception_class']==='mysqli_sql_exception','diagnostic excludes exception message and SQL text');
+$sensitiveCode=JourneyBatchProcessor::failureDiagnostic(new RuntimeException('PASSWORD_SUPER_SECRET_123'),[]);
+check($sensitiveCode['domain_code']==='UNCLASSIFIED_EXCEPTION'&&!str_contains(json_encode($sensitiveCode,JSON_THROW_ON_ERROR),'PASSWORD_SUPER_SECRET_123'),'unrecognized exception text is not emitted as a domain code');
+$failedWithDetails=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-04']],static function() use ($wrapped){throw $wrapped;})[0];
+check(($failedWithDetails['diagnostic']['stage']??null)==='batch_preflight'&&($failedWithDetails['preflight']['reason']??null)==='J1_WINDOW_NOT_CLOSED','existing batch result contains structured safe diagnostic');
 // Local checkpoint only. No SQL, no additional database.
 $dir=sys_get_temp_dir().'/journey-batch-test-'.bin2hex(random_bytes(8)); mkdir($dir,0700);
 $key=str_repeat('a',64); $state=['cursor'=>$first['next'],'cycle'=>1,'blocked'=>0,'ready'=>0];

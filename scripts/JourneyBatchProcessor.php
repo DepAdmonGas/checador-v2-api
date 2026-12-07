@@ -74,12 +74,8 @@ final class JourneyBatchProcessor
                 $code=$e->getMessage();
                 $safe=preg_match('/\A(?:J1_[A-Z0-9_]+|JOURNEY_EXECUTION_[A-Z0-9_]+|BATCH_[A-Z0-9_]+|WORKPLACE_TIMEZONE_UNRESOLVED)\z/D',$code);
                 $result=['status'=>'RETRY_NEXT_CYCLE','reason'=>$safe?$code:'EVALUATION_UNAVAILABLE'];
-                for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
-                    if ($cause instanceof JourneyBatchPreflightBlocked) {
-                        $result['preflight'] = $cause->diagnostic;
-                        break;
-                    }
-                }
+                $result['diagnostic'] = self::failureDiagnostic($e, $scope);
+                if (isset($result['diagnostic']['preflight'])) $result['preflight'] = $result['diagnostic']['preflight'];
             }
             $results[]=['scope'=>$scope]+$result;
         }
@@ -99,6 +95,89 @@ final class JourneyBatchProcessor
     private static function diagnosticCode(mixed $value): bool
     {
         return is_string($value) && preg_match('/\A[A-Z][A-Z0-9_]{0,95}\z/D', $value) === 1;
+    }
+
+    private static function safeFailureDomainCode(mixed $value): ?string
+    {
+        if (!self::diagnosticCode($value)) return null;
+        foreach ([
+            'ADMIN_', 'ATTENDANCE_', 'AUTH_', 'BATCH_', 'CONFIG_', 'COVERAGE_', 'DATABASE_',
+            'DAY_OFF_', 'DEVICE_', 'EFFECTIVE_', 'EXECUTION_', 'INCIDENCE_', 'INPUT_', 'INVALID_',
+            'J1_', 'J2_', 'JOURNEY_', 'LEVEL2_', 'MARIADB_', 'MODE_', 'MYSQL_', 'P1_', 'P2_',
+            'POLICY_', 'POSIX_', 'PREPROD_', 'PROCESSOR_', 'PUNCH_', 'SCHEDULE_', 'SERVICE_',
+            'SHIFT_', 'STATION_', 'TEMPORARY_', 'UNKNOWN_', 'UNRESOLVED_', 'UTC_', 'WORKER_',
+            'WORKPLACE_',
+        ] as $prefix) {
+            if (str_starts_with($value, $prefix)) return $value;
+        }
+        return null;
+    }
+
+    /** Bounded exception facts for the existing JSON batch log; never emits messages or SQL. */
+    public static function failureDiagnostic(Throwable $exception, array $scope, ?string $fallbackStage = null): array
+    {
+        $stage = is_string($fallbackStage) && preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $fallbackStage)
+            ? $fallbackStage : 'batch_evaluation';
+        if (preg_match('/\AJOURNEY_EXECUTION_([A-Z0-9_]+)\z/D', $exception->getMessage(), $match)) {
+            $stage = strtolower($match[1]);
+        }
+
+        $preflight = null;
+        $sqlState = null;
+        $mariaDbErrno = null;
+        $causes = [];
+        for ($cause = $exception, $depth = 0; $cause !== null && $depth < 8; $cause = $cause->getPrevious(), $depth++) {
+            $message = $cause->getMessage();
+            $code = self::safeFailureDomainCode($message);
+            $state = null;
+            $errno = null;
+            if ($cause instanceof mysqli_sql_exception) {
+                $candidateState = $cause->getSqlState();
+                $state = is_string($candidateState) && preg_match('/\A[A-Z0-9]{5}\z/D', $candidateState) ? $candidateState : null;
+                $candidateErrno = $cause->getCode();
+                $errno = is_numeric($candidateErrno) ? (int)$candidateErrno : null;
+                $sqlState ??= $state;
+                $mariaDbErrno ??= $errno;
+            }
+            if ($cause instanceof JourneyBatchPreflightBlocked) {
+                $reason = $cause->diagnostic['reason'] ?? null;
+                $blockers = array_values(array_filter(
+                    (array)($cause->diagnostic['blockers'] ?? []),
+                    static fn(mixed $value): bool => self::safeFailureDomainCode($value) !== null
+                ));
+                $preflight = [
+                    'reason' => self::safeFailureDomainCode($reason) ?? 'UNKNOWN_PLAN_REASON',
+                    'blockers' => $blockers,
+                ];
+            }
+            $causes[] = ['exception_class' => get_class($cause), 'domain_code' => $code, 'sqlstate' => $state, 'mariadb_errno' => $errno];
+        }
+
+        $domainCode = $preflight['reason'] ?? null;
+        if ($domainCode === null) {
+            foreach (array_reverse($causes) as $cause) {
+                $candidate = $cause['domain_code'];
+                if ($candidate !== null && !str_starts_with($candidate, 'JOURNEY_EXECUTION_') && $candidate !== 'BATCH_PREFLIGHT_BLOCKED') {
+                    $domainCode = $candidate;
+                    break;
+                }
+            }
+        }
+        if ($domainCode === null) $domainCode = $mariaDbErrno !== null ? 'DATABASE_EXCEPTION' : 'UNCLASSIFIED_EXCEPTION';
+
+        $diagnostic = [
+            'worker' => filter_var($scope['worker'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null,
+            'station' => filter_var($scope['station'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null,
+            'date' => is_string($scope['date'] ?? null) && preg_match('/\A\d{4}-\d{2}-\d{2}\z/D', $scope['date']) ? $scope['date'] : null,
+            'stage' => $stage,
+            'exception_class' => $causes ? $causes[count($causes) - 1]['exception_class'] : get_class($exception),
+            'domain_code' => $domainCode,
+            'sqlstate' => $sqlState,
+            'mariadb_errno' => $mariaDbErrno,
+            'exception_chain' => $causes,
+        ];
+        if ($preflight !== null) $diagnostic['preflight'] = $preflight;
+        return $diagnostic;
     }
 
     /** Called while the shared worker lock is held, before any Level 2 or J1 write. */

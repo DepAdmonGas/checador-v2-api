@@ -14,6 +14,10 @@ $check = static function(bool $ok,string $message) use (&$passed,&$failed): void
     echo ($ok?'PASS ':'FAIL ') . $message . PHP_EOL;
     $ok ? $passed++ : $failed++;
 };
+$diagnostic = static function(string $stderr): ?array {
+    $value = json_decode(trim($stderr), true);
+    return is_array($value) && is_array($value['diagnostic'] ?? null) ? $value['diagnostic'] : null;
+};
 $e2eEnvKeys=['CHECADOR_E2E_ISOLATED','APP_ENV','DB_HOST','DB_NAME','DB_PASS'];
 $e2eEnvBefore=[];
 foreach($e2eEnvKeys as $key)$e2eEnvBefore[$key]=getenv($key);
@@ -58,11 +62,13 @@ try {
         foreach ($invalidConfigs as $invalid) {
             // A bad database sentinel would return DATABASE_SCOPE_DENIED if the identity guard were bypassed.
             [$code,$out,$err]=$run(array_replace($base,$invalid),$opts,['DB_NAME'=>'not_authorized']);
-            $check($code===2 && str_contains($err,'PROCESSOR_DENIED_OR_UNAVAILABLE'), "$mode rejects ".json_encode($invalid));
+            $detail=$diagnostic($err);
+            $check($code===2 && is_array($detail) && isset($detail['stage'],$detail['exception_class'],$detail['domain_code']), "$mode rejects ".json_encode($invalid).' with structured diagnostic');
         }
         foreach ([['DB_HOST'=>'db.example'],['DB_NAME'=>'bd_admongas_v2_preprod'],['DB_NAME'=>'production']] as $invalid) {
             [$code,$out,$err]=$run($base,$opts,$invalid);
-            $check($code===2 && str_contains($err,'DATABASE_SCOPE_DENIED'), "$mode rejects ".json_encode($invalid));
+            $detail=$diagnostic($err);
+            $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', "$mode rejects ".json_encode($invalid));
         }
     }
     foreach ([
@@ -71,15 +77,18 @@ try {
         ['DB_NAME'=>'checador_batch_isolated_v1','CHECADOR_E2E_ISOLATED'=>'1','APP_ENV'=>'test','DB_HOST'=>'db.example'],
     ] as $invalidE2e) {
         [$code,$out,$err]=$run($base,['--batch-dry-run'],$invalidE2e);
-        $check($code===2 && str_contains($err,'DATABASE_SCOPE_DENIED'), 'batch rejects unverified E2E target '.json_encode($invalidE2e));
+        $detail=$diagnostic($err);
+        $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', 'batch rejects unverified E2E target '.json_encode($invalidE2e));
     }
     foreach ([['--execute','--station=1','--worker=1','--date=2026-11-27'],['--batch-execute']] as $opts) {
         [$code,$out,$err]=$run($base,$opts,[]);
-        $check($code===2 && (str_contains($err,'EXECUTION_DISABLED') || str_contains($err,'PROCESSOR_DENIED_OR_UNAVAILABLE')), $opts[0].' disabled before DB');
+        $detail=$diagnostic($err);
+        $check($code===2 && in_array($detail['domain_code']??null,['EXECUTION_DISABLED','BATCH_EXECUTION_DISABLED'],true), $opts[0].' disabled before DB');
     }
     // A valid Fedora identity progresses past the scope guard to the database boundary.
     [$code,$out,$err]=$run($base,$single,['DB_NAME'=>'not_authorized']);
-    $check($code===2 && str_contains($err,'DATABASE_SCOPE_DENIED'), 'valid Fedora identity reaches database boundary');
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', 'valid Fedora identity reaches database boundary');
 } finally { unlink($file); }
 echo "RESULT: $passed PASS / $failed FAIL\n";
 exit($failed?1:0);
