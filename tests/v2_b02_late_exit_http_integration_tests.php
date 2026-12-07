@@ -169,5 +169,48 @@ try {
     $replay=$http($exitServer['base'].'/api/v2/punch-events','POST',$exitBody,$headers);
     $replayCount=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($exitUuid)."'")->fetch_assoc()['n'];
     $b02Check($replay['status']===200&&($replay['json']['status']??null)==='ALREADY_RECEIVED'&&$replayCount===1,'same exit UUID replay is idempotent');
-    echo 'B02_READBACK='.json_encode(['work_date'=>$workDate,'shift_id'=>$shiftId,'entry'=>$entry,'open_j1'=>$openPair,'open_level2_status'=>$openPair['estado_completitud_l2'],'exit_gate'=>$exitGate['json']['data'],'exit'=>$exit,'telemetry_rows'=>$telemetryRecorded,'level2'=>$level2Readback,'final_j1'=>$finalPair,'j2'=>$j2,'worked_segment_seconds'=>$workedSegment,'next_date_shift_count'=>$nextShiftCount,'replay_http'=>$replay['status'],'replay_count'=>$replayCount],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE).PHP_EOL;
+
+    $pairCountBeforeReplay=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$shiftId")->fetch_assoc()['n'];
+    $batchReplay=$runBatchAt($exitDate.' 07:45:20');
+    $pairCountAfterReplay=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$shiftId")->fetch_assoc()['n'];
+    $latestAfterReplay=$db->query("SELECT id,revision_numero FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$shiftId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+    $b02Check($pairCountAfterReplay===$pairCountBeforeReplay&&(int)$latestAfterReplay['id']===(int)$finalPair['id']&&(int)$latestAfterReplay['revision_numero']===(int)$finalPair['revision_numero'],'automatic batch re-evaluation with identical evidence does not create another J1 revision');
+
+    // A historical open shift must not treat an event already claimed by a
+    // different effective J1 revision as its own late-exit candidate. This is
+    // the regression that previously let unrelated later workdays reach the
+    // global post-window LIMIT 2 and fail the whole batch preflight.
+    require_once __DIR__.'/../modelo/v2/journey/JourneyLateExitEligibility.php';
+    $ordinaryEnd=(new DateTimeImmutable((string)$shift['scheduled_end_utc'],new DateTimeZone('UTC')))->modify('+4 hours')->format('Y-m-d H:i:s');
+    $neighborProbeShift=$shiftId+1000000;
+    $claimedNeighbor=JourneyLateExitEligibility::lateEvents($db,$workerId,$physical,$ordinaryEnd,$neighborProbeShift);
+    $b02Check($claimedNeighbor['events']===[]&&!$claimedNeighbor['conflict'],'a later event claimed by another active J1 revision is excluded from the historical late-exit scan');
+
+    // Unclaimed events remain subject to the narrow B02 ambiguity guard. One
+    // candidate may be considered; two distinct unclaimed events remain a
+    // real attribution conflict and are never silently assigned.
+    $neighborNow=new DateTimeImmutable('now',new DateTimeZone('UTC'));
+    $neighborDate=$neighborNow->format('Y-m-d');
+    $neighborTimeA=$neighborNow->modify('-2 minutes')->format('H:i:s');
+    $neighborTimeB=$neighborNow->modify('-1 minute')->format('H:i:s');
+    $neighborServer=$spawnClockedHttp($neighborNow->format('Y-m-d H:i:s'),sys_get_temp_dir().'/b02-neighbor.log');
+    try {
+        $neighborUuids=[];
+        foreach ([$neighborTimeA,$neighborTimeB] as $time) {
+            $uuid='b02-neighbor-'.bin2hex(random_bytes(12));
+            $body=['event_uuid'=>$uuid,'external_worker_reference'=>$reference,'source_timestamp'=>$neighborDate.' '.$time,'source_timezone'=>'UTC','capture_method'=>'BIOMETRIC'];
+            $response=$http($neighborServer['base'].'/api/v2/punch-events','POST',$body,$headers);
+            $stored=$db->query("SELECT id FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($uuid)."'")->fetch_assoc();
+            $b02Check($response['status']===201&&($response['json']['status']??null)==='ACCEPTED'&&$stored,'authenticated HTTP ingestion stores a synthetic later-day event without changing existing punches');
+            $neighborUuids[]=(int)$stored['id'];
+            if (count($neighborUuids)===1) {
+                $single=JourneyLateExitEligibility::lateEvents($db,$workerId,$physical,$ordinaryEnd,$neighborProbeShift);
+                $b02Check(!$single['conflict']&&count($single['events'])===1&&(int)$single['events'][0]['id']===$neighborUuids[0],'one unclaimed event remains a candidate for canonical neighboring-journey attribution');
+            }
+        }
+        $ambiguous=JourneyLateExitEligibility::lateEvents($db,$workerId,$physical,$ordinaryEnd,$neighborProbeShift);
+        $b02Check($ambiguous['conflict']&&$ambiguous['events']===[],'two distinct unclaimed later events preserve the real attribution conflict');
+    } finally { proc_terminate($neighborServer['proc']);proc_close($neighborServer['proc']); }
+
+    echo 'B02_READBACK='.json_encode(['work_date'=>$workDate,'shift_id'=>$shiftId,'entry'=>$entry,'open_j1'=>$openPair,'open_level2_status'=>$openPair['estado_completitud_l2'],'exit_gate'=>$exitGate['json']['data'],'exit'=>$exit,'telemetry_rows'=>$telemetryRecorded,'level2'=>$level2Readback,'final_j1'=>$finalPair,'j2'=>$j2,'worked_segment_seconds'=>$workedSegment,'next_date_shift_count'=>$nextShiftCount,'replay_http'=>$replay['status'],'replay_count'=>$replayCount,'batch_replay_status'=>$batchReplay['batch']['status']??null,'pair_count_before_batch_replay'=>$pairCountBeforeReplay,'pair_count_after_batch_replay'=>$pairCountAfterReplay],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE).PHP_EOL;
 } finally { proc_terminate($exitServer['proc']);proc_close($exitServer['proc']); }

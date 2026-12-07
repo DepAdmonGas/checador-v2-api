@@ -210,10 +210,14 @@ function journeyBatchLevel2Scope(mysqli $db,int $worker,int $workplace,string $d
         $latePhysical=WorkplacePhysicalStationResolver::resolve($db,$workplace);
         if ($latePhysical===null) throw new RuntimeException('BATCH_LEVEL2_STATION_UNRESOLVED');
         $open=JourneyLateExitEligibility::openSegment($db,$worker,$workplace,(int)$latePhysical,$date);
+        $persistedLateExit=$open===null?JourneyLateExitEligibility::persistedLateExit($db,$worker,$workplace,(int)$latePhysical,$date):null;
+        if (($persistedLateExit['conflict']??false)===true) throw new RuntimeException('BATCH_LATE_EXIT_EVIDENCE_CONFLICT');
         if ($open!==null) {
-            $late=JourneyLateExitEligibility::lateEvents($db,$worker,(int)$latePhysical,$to);
+            $late=JourneyLateExitEligibility::lateEvents($db,$worker,(int)$latePhysical,$to,(int)$open['shift_id']);
             if ($late['conflict']) throw new RuntimeException('BATCH_LATE_EXIT_EVIDENCE_CONFLICT');
             if ($late['upper_utc']!==null) $to=$late['upper_utc'];
+        } elseif ($persistedLateExit!==null && $persistedLateExit['upper_utc']!==null) {
+            $to=(string)$persistedLateExit['upper_utc'];
         }
     } else {
         $resolved=(new ScheduleResolutionService($db))->resolveSchedule($worker,$workplace,$date);

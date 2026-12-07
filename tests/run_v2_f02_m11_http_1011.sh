@@ -71,6 +71,11 @@ for migration in \
   migraciones/v2/2026_11_30_000002_temporary_access_dual_origin_v11.sql; do
   mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < "$migration" >/dev/null
 done
+# The canonical batch can inspect immutable rejected-attempt evidence while
+# reevaluating a completed window. Mirror the existing audit schema in this
+# disposable fixture; no operational DDL is executed.
+sed 's/`bd_admongas_v2_preprod`/`checador_batch_isolated_v1`/g' migraciones/v2/2026_10_20_000001_create_v2_access_audit_tables.sql \
+  | mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1
 mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 -e 'ALTER TABLE tb_modulos_config ADD COLUMN departamentos_soportados TEXT NULL'
 mariadb --no-defaults --skip-ssl --protocol=SOCKET -uroot --socket="$TROOT/mysql.sock" checador_batch_isolated_v1 < migraciones/v2/2026_12_07_000003_grant_rest_day_exception_direction.sql
 
