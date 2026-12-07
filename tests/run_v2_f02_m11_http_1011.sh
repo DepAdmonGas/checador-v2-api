@@ -6,10 +6,11 @@ name="checador-f01-env-$$"
 HTTP_PID=''
 HTTP_PID_B=''
 HTTP_PID_C=''
+HTTP_PID_D=''
 cleanup() {
   local rc=$?
-  for pid in "$HTTP_PID" "$HTTP_PID_B" "$HTTP_PID_C"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
-  if (( rc != 0 )); then for log in "$root/http.log" "$root/http-b.log" "$root/http-c.log"; do if [[ -f "$log" ]]; then echo "--- $(basename "$log") ---"; tail -n 40 "$log"; fi; done; fi
+  for pid in "$HTTP_PID" "$HTTP_PID_B" "$HTTP_PID_C" "$HTTP_PID_D"; do if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; done
+  if (( rc != 0 )); then for log in "$root/http.log" "$root/http-b.log" "$root/http-c.log" "$root/http-d.log"; do if [[ -f "$log" ]]; then echo "--- $(basename "$log") ---"; tail -n 40 "$log"; fi; done; fi
   if (( rc != 0 )); then podman logs --tail 30 "$name" 2>&1 || true; fi
   podman rm -f "$name" >/dev/null 2>&1 || true
   if [[ "$root" =~ ^/tmp/checador-batch-validation-[A-Za-z0-9]+$ && "$(realpath "$root")" == "$root" && "$(stat -c %u "$root")" == "$(id -u)" ]]; then
@@ -107,9 +108,10 @@ SQL
 HTTP_PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 HTTP_PORT_B="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 HTTP_PORT_C="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+HTTP_PORT_D="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
 export CHECADOR_DESTRUCTIVE_TESTS=1 JOURNEY_BATCH_TEST_SOCKET="$TROOT/mysql.sock"
 export DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1
-export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT" CHECADOR_TEST_HTTP_BASE_B="http://127.0.0.1:$HTTP_PORT_B" CHECADOR_TEST_HTTP_BASE_C="http://127.0.0.1:$HTTP_PORT_C" CHECADOR_P07_DB_USER="$readonly_user" CHECADOR_P07_DB_PASS="$readonly_pass"
+export JWT_SECRET=synthetic-m11-policy-http-jwt-key APP_ENV="${M11_TEST_APP_ENV:-dev}" CHECADOR_TEST_HTTP_BASE="http://127.0.0.1:$HTTP_PORT" CHECADOR_TEST_HTTP_BASE_B="http://127.0.0.1:$HTTP_PORT_B" CHECADOR_TEST_HTTP_BASE_C="http://127.0.0.1:$HTTP_PORT_C" CHECADOR_TEST_HTTP_BASE_D="http://127.0.0.1:$HTTP_PORT_D" CHECADOR_P07_DB_USER="$readonly_user" CHECADOR_P07_DB_PASS="$readonly_pass" CHECADOR_M11_API_WRITER_CUT_CONFIRMED=0
 export CHECADOR_TEST_CLOCK_LIB="$TROOT/checador_m11_test_clock.so"
 export CHECADOR_J1_V11_PERSISTENCE_ENABLED=1 CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1 CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED=1 CHECADOR_M03_API_ASSIGNMENT_WRITES_ENABLED=1
 export CHECADOR_V2_WORKPLACE_COVERAGE_ENABLED=0
@@ -125,6 +127,9 @@ HTTP_PID_B=$!
 env DB_HOST=localhost DB_PORT=3306 DB_USER="$readonly_user" DB_PASS="$readonly_pass" DB_NAME=checador_batch_isolated_v1 JWT_SECRET="$JWT_SECRET" APP_ENV="$APP_ENV" CHECADOR_TEST_HTTP_BASE_C="http://127.0.0.1:$HTTP_PORT_C" CHECADOR_M03_API_ASSIGNMENT_WRITES_ENABLED=0 \
   php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT_C" -t "$PWD" "$PWD/index.php" >"$TROOT/http-c.log" 2>&1 &
 HTTP_PID_C=$!
+env DB_HOST=localhost DB_PORT=3306 DB_USER=root DB_PASS='' DB_NAME=checador_batch_isolated_v1 JWT_SECRET="$JWT_SECRET" APP_ENV="$APP_ENV" CHECADOR_TEST_HTTP_BASE_D="http://127.0.0.1:$HTTP_PORT_D" CHECADOR_M11_API_WRITER_CUT_CONFIRMED=1 \
+  php -d mysqli.default_socket="$TROOT/mysql.sock" -S "127.0.0.1:$HTTP_PORT_D" -t "$PWD" "$PWD/index.php" >"$TROOT/http-d.log" 2>&1 &
+HTTP_PID_D=$!
 for _ in {1..100}; do
   if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$HTTP_PID" 2>/dev/null; then echo 'BLOCKED: loopback API server did not start'; exit 2; fi
@@ -140,4 +145,19 @@ for _ in {1..100}; do
   if ! kill -0 "$HTTP_PID_C" 2>/dev/null; then echo 'BLOCKED: read-only loopback API server did not start'; exit 2; fi
   sleep .1
 done
+for _ in {1..100}; do
+  if python3 -c "import socket;s=socket.create_connection(('127.0.0.1',$HTTP_PORT_D),timeout=.2);s.close()" >/dev/null 2>&1; then break; fi
+  if ! kill -0 "$HTTP_PID_D" 2>/dev/null; then echo 'BLOCKED: cut-enabled loopback API server did not start'; exit 2; fi
+  sleep .1
+done
 php -d mysqli.default_socket="$TROOT/mysql.sock" tests/v2_m11_policy_http_tests.php
+if [[ -n "${CHECADOR_PORTAL3_M11_SQL_TEST:-}" ]]; then
+  [[ -f "$CHECADOR_PORTAL3_M11_SQL_TEST" ]] || { echo 'BLOCKED: Portal3 M11 SQL integration test path is invalid'; exit 2; }
+  env CHECADOR_API_TEST_GUARD="$PWD/tests/test_mariadb_isolation_guard.php" \
+    php -d mysqli.default_socket="$TROOT/mysql.sock" "$CHECADOR_PORTAL3_M11_SQL_TEST"
+fi
+if [[ -n "${CHECADOR_PORTAL3_B01_REPAIR_TEST:-}" ]]; then
+  [[ -f "$CHECADOR_PORTAL3_B01_REPAIR_TEST" ]] || { echo 'BLOCKED: Portal3 B01 repair test path is invalid'; exit 2; }
+  env CHECADOR_API_TEST_GUARD="$PWD/tests/test_mariadb_isolation_guard.php" \
+    php -d mysqli.default_socket="$TROOT/mysql.sock" "$CHECADOR_PORTAL3_B01_REPAIR_TEST"
+fi

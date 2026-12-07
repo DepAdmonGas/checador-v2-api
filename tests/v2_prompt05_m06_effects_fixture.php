@@ -13,43 +13,59 @@ $p05Rules = json_encode([
     'DISABILITY' => true,
     'OFFICIAL_MISSION' => true,
 ], JSON_THROW_ON_ERROR);
+$db->query("INSERT INTO tb_estaciones(numlista,nombre,estatus) VALUES(991310,'Synthetic P05 effects station',0)");
+$p05Physical = (int)$db->insert_id;
+$db->query("INSERT INTO op_rh_localidades(numlista,localidad,recuperacion_vapores) VALUES(991310,'Synthetic P05 effects station','')");
+$p05Station = (int)$db->insert_id;
+$stmt = $db->prepare("INSERT INTO op_rh_v2_localidades_zonas_horarias(id_localidad,timezone_iana,valido_desde) VALUES(?,?,'2020-01-01')");
+$stmt->bind_param('is', $p05Station, $zone); $stmt->execute(); $stmt->close();
+$stmt = $db->prepare("INSERT INTO op_rh_v2_attendance_policy_versions
+    (workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,
+     possible_absence_threshold_minutes,incidence_deadline_days,actor_portal_user_id,source,idempotency_key,
+     early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,incidence_authorization_rules_json)
+    VALUES(?,1,'2020-01-01',?,20,60,5,1,'TEST','prompt05-m06-effects-base',10,5,60,?)");
+$stmt->bind_param('iss', $p05Station, $zone, $p05Rules); $stmt->execute(); $stmt->close();
+$db->query("INSERT INTO op_rh_v2_dispositivos(uuid_dispositivo,id_estacion,nombre,estado,timezone) VALUES('prompt05-m06-effects-device',$p05Physical,'P05 M06 effects',1,'".$db->real_escape_string($zone)."')");
+$p05Device = (int)$db->insert_id;
 $p05PolicyId = 0;
+$p05PolicyVersion = (int)$db->query('SELECT COALESCE(MAX(policy_version),0)+1 AS next_version FROM op_rh_v2_attendance_policy_versions WHERE workplace_id='.(int)$p05Station)->fetch_assoc()['next_version'];
 $p05Policy = $db->prepare("INSERT INTO op_rh_v2_attendance_policy_versions
     (workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,
      possible_absence_threshold_minutes,incidence_deadline_days,actor_portal_user_id,source,idempotency_key,
      early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,incidence_authorization_rules_json)
-    VALUES(?,2,?,?,20,60,5,1,'TEST','prompt05-m06-effects-v2',10,5,60,?)");
-$p05Policy->bind_param('isss', $station, $p05EffectsDate, $zone, $p05Rules);
+    VALUES(?,?,?,?,20,60,5,1,'TEST',?,10,5,60,?)");
+$p05PolicyKey = 'prompt05-m06-effects-v'.$p05PolicyVersion;
+$p05Policy->bind_param('iissss', $p05Station, $p05PolicyVersion, $p05EffectsDate, $zone, $p05PolicyKey, $p05Rules);
 $p05Policy->execute();
 $p05PolicyId = (int)$p05Policy->insert_id;
 $p05Policy->close();
 
-$p05CreateWorker = static function (int $workerId, string $label) use ($db, $station, $template, $p05EffectsDate, $p05EffectsWeekday): void {
+$p05CreateWorker = static function (int $workerId, string $label) use ($db, $p05Station, $template, $p05EffectsDate, $p05EffectsWeekday): void {
     if ((int)$db->query("SELECT COUNT(*) n FROM op_rh_personal WHERE id=$workerId")->fetch_assoc()['n'] !== 0) {
         throw new RuntimeException('P05_SYNTHETIC_WORKER_ALREADY_EXISTS '.$workerId);
     }
     $stmt = $db->prepare('INSERT INTO op_rh_personal(id,no_colaborador,id_estacion,nombre_completo,estado) VALUES(?,?,?,?,1)');
-    $stmt->bind_param('iiss', $workerId, $workerId, $GLOBALS['station'], $label);
+    $stmt->bind_param('iiss', $workerId, $workerId, $p05Station, $label);
     $stmt->execute();
     $stmt->close();
     $stmt = $db->prepare("INSERT INTO op_rh_personal_localidad_version(worker_id,workplace_id,valid_from_utc,recorded_at_utc) VALUES(?,?, '2026-01-01 00:00:00','2026-01-01 00:00:00')");
-    $stmt->bind_param('ii', $workerId, $GLOBALS['station']);
+    $stmt->bind_param('ii', $workerId, $p05Station);
     $stmt->execute();
     $stmt->close();
     $stmt = $db->prepare("INSERT INTO op_rh_v2_turnos_asignaciones(id_personal,id_estacion,id_plantilla,tipo_asignacion,dia_semana,valido_desde,es_activo) VALUES(?,?,?,'HABITUAL',?,?,1)");
-    $stmt->bind_param('iiiss', $workerId, $GLOBALS['station'], $GLOBALS['template'], $p05EffectsWeekday, $p05EffectsDate);
+    $stmt->bind_param('iiiss', $workerId, $p05Station, $GLOBALS['template'], $p05EffectsWeekday, $p05EffectsDate);
     $stmt->execute();
     $stmt->close();
 };
 $p05CreateWorker(991310, 'P05 authorized early departure');
 $p05CreateWorker(991311, 'P05 official mission');
 
-$p05AddPunch = static function (int $workerId, string $uuid, string $localTime) use ($db, $date, $p05EffectsDate, $zone, $device, $physical): int {
+$p05AddPunch = static function (int $workerId, string $uuid, string $localTime) use ($db, $p05EffectsDate, $zone, $p05Device, $p05Physical): int {
     $local = new DateTimeImmutable($p05EffectsDate.' '.$localTime, new DateTimeZone($zone));
     $result = (new PunchEventV2())->registrarPunchEvent($db, [
         'event_uuid' => $uuid,
-        'id_dispositivo' => $device,
-        'id_estacion_resuelta' => $physical,
+        'id_dispositivo' => $p05Device,
+        'id_estacion_resuelta' => $p05Physical,
         'referencia_externa_personal' => 'prompt05-worker-'.$workerId,
         'id_personal_resuelto' => $workerId,
         'source_timestamp_raw' => $local->format('Y-m-d H:i:s'),
@@ -63,8 +79,51 @@ $p05AddPunch = static function (int $workerId, string $uuid, string $localTime) 
     if (($result['status_code'] ?? null) !== 201) throw new RuntimeException('P05_CANONICAL_PUNCH_INGEST_FAILED '.$workerId);
     return (int)$result['id_insertado'];
 };
-$p05EarlyEntryId = $p05AddPunch(991310, 'p05-early-entry-'.bin2hex(random_bytes(8)), '06:00:00');
-$p05EarlyExitId = $p05AddPunch(991310, 'p05-early-exit-'.bin2hex(random_bytes(8)), '13:00:00');
+$p05EarlyEntryUuid = 'p05-early-entry-'.bin2hex(random_bytes(8));
+$p05EarlyExitUuid = 'p05-early-exit-'.bin2hex(random_bytes(8));
+$p05EarlyEntryId = $p05AddPunch(991310, $p05EarlyEntryUuid, '06:00:00');
+$p05EarlyExitId = $p05AddPunch(991310, $p05EarlyExitUuid, '13:00:00');
+
+// This legacy M06 effect regression also asserts the factual early-departure
+// delta. Supply Level 2 evidence through the same canonical telemetry/sidecar
+// writers used by the integrated journey fixtures, while keeping operational
+// coverage INCOMPLETE (the long telemetry gap is intentional).
+$p05Generation = 'prompt05-m06-effects-generation';
+$p05WindowFrom = (new DateTimeImmutable($p05EffectsDate.' 00:00:00', new DateTimeZone('UTC')))->modify('-1 day');
+$p05WindowTo = (new DateTimeImmutable($p05EffectsDate.' 00:00:00', new DateTimeZone('UTC')))->modify('+1 day +1 hour');
+$p05GenerationStart = $p05WindowFrom->format('Y-m-d H:i:s');
+$p05DeviceUuid = (string)$db->query('SELECT uuid_dispositivo FROM op_rh_v2_dispositivos WHERE id='.(int)$p05Device)->fetch_assoc()['uuid_dispositivo'];
+$stmt = $db->prepare("INSERT INTO op_rh_v2_dispositivo_generaciones
+    (id_dispositivo,device_uuid,device_generation,estado,registrado_at_utc)
+    VALUES(?,?,?,'ACTIVE',?)");
+$stmt->bind_param('isss', $p05Device, $p05DeviceUuid, $p05Generation, $p05GenerationStart);
+$stmt->execute();
+$stmt->close();
+$p05Level2 = new Level2ServerService();
+$p05Assignment = $p05Level2->registrarAsignacionEstacion($db, $p05Device, $p05Physical, $p05GenerationStart);
+if (empty($p05Assignment['success'])) throw new RuntimeException('P05_LEVEL2_DEVICE_ASSIGNMENT_FAILED '.json_encode($p05Assignment, JSON_THROW_ON_ERROR));
+foreach ([[$p05EarlyEntryId, 1], [$p05EarlyExitId, 2]] as [$punchId, $sequence]) {
+    $sidecar = $p05Level2->procesarSecuenciaNivel2($db, $punchId, $p05Device, $p05Generation, $sequence);
+    if (empty($sidecar['success'])) throw new RuntimeException('P05_LEVEL2_SIDECAR_FAILED '.json_encode(['sequence'=>$sequence,'result'=>$sidecar], JSON_THROW_ON_ERROR));
+}
+$p05HealthyTelemetry = ['application_running'=>true,'sdk_initialized'=>true,'sensor_connected'=>true,'capture_thread_alive'=>true,'queue_writable'=>true];
+$p05FirstObservation = $p05WindowFrom->format('Y-m-d H:i:s');
+$p05TelemetryFirst = $p05Level2->registrarTelemetria($db, $p05Device, $p05Generation, 1, $p05FirstObservation, 100, 'CONNECTED', 'SYNCED', $p05HealthyTelemetry, $p05FirstObservation);
+if (empty($p05TelemetryFirst['success'])) throw new RuntimeException('P05_LEVEL2_INITIAL_TELEMETRY_FAILED '.json_encode($p05TelemetryFirst, JSON_THROW_ON_ERROR));
+$p05Captured = ['captured_through_sequence'=>2,'delivery_evidence'=>[
+    'version'=>1,
+    'acked_through_sequence'=>2,
+    'accepted_manifest_sha256'=>hash('sha256', "1:$p05EarlyEntryUuid\n2:$p05EarlyExitUuid\n"),
+    'unresolved'=>[],
+]];
+$p05FrontierAt = max(gmdate('Y-m-d H:i:s'), $p05WindowTo->format('Y-m-d H:i:s'));
+// If execution happens exactly at the window boundary, keep the observation
+// strictly later so it can serve as capture-boundary evidence.
+if ($p05FrontierAt <= $p05WindowTo->format('Y-m-d H:i:s')) {
+    $p05FrontierAt = $p05WindowTo->modify('+1 second')->format('Y-m-d H:i:s');
+}
+$p05TelemetryFrontier = $p05Level2->registrarTelemetria($db, $p05Device, $p05Generation, 2, $p05FrontierAt, 100, 'CONNECTED', 'SYNCED', $p05HealthyTelemetry + $p05Captured, $p05FrontierAt);
+if (empty($p05TelemetryFrontier['success'])) throw new RuntimeException('P05_LEVEL2_FRONTIER_TELEMETRY_FAILED '.json_encode($p05TelemetryFrontier, JSON_THROW_ON_ERROR));
 
 $p05CreateIncidence = static function (int $workerId, string $type, string $tag) use ($db, $p05EffectsDate, $p05PolicyId): array {
     $uuid = 'p05-'.$tag.'-'.bin2hex(random_bytes(8));
@@ -90,16 +149,16 @@ $p05CreateIncidence = static function (int $workerId, string $type, string $tag)
 $p05EarlyIncidence = $p05CreateIncidence(991310, 'AUTHORIZED_EARLY_DEPARTURE', 'early-departure');
 $p05MissionIncidence = $p05CreateIncidence(991311, 'OFFICIAL_MISSION', 'official-mission');
 
-$p05Run = static function () use ($root, $db, $station, $p05EffectsDate): array {
-    $bounds = [['station'=>$station,'from'=>$p05EffectsDate,'to'=>$p05EffectsDate]];
-    $key = hash('sha256', 'prompt05-m06-effects-'.$station.'-'.$p05EffectsDate);
+$p05Run = static function () use ($root, $db, $p05Station, $p05EffectsDate): array {
+    $bounds = [['station'=>$p05Station,'from'=>$p05EffectsDate,'to'=>$p05EffectsDate]];
+    $key = hash('sha256', 'prompt05-m06-effects-'.$p05Station.'-'.$p05EffectsDate);
     $seed = new JourneyBatchCheckpoint($root, $key);
     $seed->save(['cursor'=>['bounds'=>$bounds,'date'=>$p05EffectsDate,'index'=>0,'worker'=>0],'cycle'=>1,'blocked'=>0,'ready'=>0]);
     $seed->close();
     $checkpoint = new JourneyBatchCheckpoint($root, $key);
     ob_start();
     try {
-        $exitCode = journeyBatchRunCycle($db, ['service_id'=>'journey-local','automatic_lateness_from_local_date'=>$p05EffectsDate], [$station], $p05EffectsDate, true, false, $checkpoint);
+        $exitCode = journeyBatchRunCycle($db, ['service_id'=>'journey-local','automatic_lateness_from_local_date'=>$p05EffectsDate], [$p05Station], $p05EffectsDate, true, false, $checkpoint);
         $output = json_decode((string)ob_get_clean(), true, 128, JSON_THROW_ON_ERROR);
     } catch (Throwable $e) {
         if (ob_get_level() > 0) ob_end_clean();
@@ -108,7 +167,7 @@ $p05Run = static function () use ($root, $db, $station, $p05EffectsDate): array 
     if ($exitCode !== 0) throw new RuntimeException('P05_M06_BATCH_CYCLE_FAILED '.json_encode($output, JSON_THROW_ON_ERROR));
     return $output;
 };
-$p05Latest = static function (int $workerId) use ($db, $station, $p05EffectsDate): ?array {
+$p05Latest = static function (int $workerId) use ($db, $p05Station, $p05EffectsDate): ?array {
     $stmt = $db->prepare("SELECT e.*,j.id shift_id,c.id calculation_id,c.estado_calculo,c.segundos_trabajados_totales,
             p.estado_pareo,s.delta_salida_segundos
         FROM op_rh_v2_evaluaciones_administrativas e
@@ -118,7 +177,7 @@ $p05Latest = static function (int $workerId) use ($db, $station, $p05EffectsDate
         LEFT JOIN op_rh_v2_calculos_segmentos s ON s.id_calculo_jornada=c.id
         WHERE e.id_personal=? AND e.id_estacion=? AND e.fecha_jornada_local=?
         ORDER BY e.revision_numero DESC,e.id DESC LIMIT 1");
-    $stmt->bind_param('iis', $workerId, $station, $p05EffectsDate);
+    $stmt->bind_param('iis', $workerId, $p05Station, $p05EffectsDate);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
@@ -126,6 +185,11 @@ $p05Latest = static function (int $workerId) use ($db, $station, $p05EffectsDate
 };
 
 $p05FirstRun = $p05Run();
+$p05Level2Readback = $db->query("SELECT id,window_from_utc,window_to_utc,delivery_completeness,operational_coverage,time_window_attribution,window_level2_status,canonical_evidence_json FROM op_rh_v2_level2_window_evaluations WHERE id_estacion=".(int)$p05Physical." ORDER BY id DESC LIMIT 1")->fetch_assoc();
+$p05Level2Evidence = json_decode((string)($p05Level2Readback['canonical_evidence_json'] ?? ''), true);
+$p05Level2Readback['capture_frontiers'] = $p05Level2Evidence['capture_frontiers'] ?? null;
+unset($p05Level2Readback['canonical_evidence_json']);
+echo 'P05_LEVEL2_EVIDENCE_READBACK '.json_encode($p05Level2Readback, JSON_UNESCAPED_SLASHES).PHP_EOL;
 $p05Early = $p05Latest(991310);
 $p05Mission = $p05Latest(991311);
 $p05EarlyApplication = $db->query("SELECT a.id,a.id_incidencia_revision,a.id_jornada_programada,a.fecha_jornada_local,a.estado_aplicacion

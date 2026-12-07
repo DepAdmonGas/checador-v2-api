@@ -68,6 +68,17 @@ final class AttendancePolicyV2Controller
     public function handleCreate(): void
     {
         $this->setSecurityHeaders();
+        // The M11 SQL writer has been transferred to Portal3. Keep the policy
+        // reader available, but fail closed before parsing or touching the DB
+        // whenever the coordinated cut is explicitly confirmed.
+        if (self::m11WriterCutConfirmed()) {
+            $this->sendError(
+                'M11_WRITER_TRANSFERRED',
+                'La escritura M11 fue transferida al escritor SQL institucional de Portal3.',
+                410
+            );
+            return;
+        }
         $idempotencyKey = $this->header('Idempotency-Key');
         if (preg_match('/\A[A-Za-z0-9._:-]{1,64}\z/D', $idempotencyKey) !== 1) {
             $this->sendError('INVALID_PAYLOAD', "Encabezado 'Idempotency-Key' requerido o inválido.", 400);
@@ -484,5 +495,10 @@ final class AttendancePolicyV2Controller
     private function sendError(string $code, string $message, int $status): void
     {
         $this->sendJson($status, ['status' => 'error', 'error' => ['code' => $code, 'message' => $message]]);
+    }
+
+    private static function m11WriterCutConfirmed(): bool
+    {
+        return trim((string) getenv('CHECADOR_M11_API_WRITER_CUT_CONFIRMED')) === '1';
     }
 }

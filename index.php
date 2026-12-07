@@ -1050,6 +1050,20 @@ if ($is_valid_route) {
         echo json_encode(['status' => 'ERROR', 'code' => 'METHOD_NOT_ALLOWED', 'message' => 'Método o ruta no permitidos.'], JSON_UNESCAPED_UNICODE);
         exit;
     } else if ($partes_ruta[1] == 'api' && $partes_ruta[2] == 'v2' && $partes_ruta[3] == 'attendance-policies') {
+        if (count($partes_ruta) === 4 && $server_method === 'POST'
+            && trim((string) getenv('CHECADOR_M11_API_WRITER_CUT_CONFIRMED')) === '1') {
+            http_response_code(410);
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: private, no-store');
+            echo json_encode([
+                'status' => 'error',
+                'error' => [
+                    'code' => 'M11_WRITER_TRANSFERRED',
+                    'message' => 'La escritura M11 fue transferida al escritor SQL institucional de Portal3.',
+                ],
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        }
         include_once "modelo/v2/AttendancePolicyV2Controller.php";
         $policyCtrl = new AttendancePolicyV2Controller();
         if (count($partes_ruta) === 4 && $server_method === 'GET') {

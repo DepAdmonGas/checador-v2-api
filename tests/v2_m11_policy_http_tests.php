@@ -89,20 +89,29 @@ $denyStmt->bind_param('si', $denyPermission, $noPermissionActor);
 $denyStmt->execute();
 $denyStmt->close();
 
-$insertPolicy = static function (mysqli $db, int $workplace, int $version, int $tolerance, int $deadline, ?int $threshold, int $actor, string $idem, ?array $j1): void {
+$insertPolicy = static function (mysqli $db, int $workplace, int $version, int $tolerance, int $deadline, ?int $threshold, int $actor, string $idem, ?array $j1, ?array $rules = null): void {
     $date = '2020-01-01';
     $timezone = 'UTC';
     $source = 'TEST';
     $early = $j1[0] ?? null;
     $duplicate = $j1[1] ?? null;
     $exit = $j1[2] ?? null;
-    $stmt = $db->prepare('INSERT INTO op_rh_v2_attendance_policy_versions(workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,incidence_deadline_days,possible_absence_threshold_minutes,early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,actor_portal_user_id,source,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    $stmt->bind_param('iissiiiiiiiss', $workplace, $version, $date, $timezone, $tolerance, $deadline, $threshold, $early, $duplicate, $exit, $actor, $source, $idem);
+    $rulesJson = $rules === null ? null : json_encode($rules, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $stmt = $db->prepare('INSERT INTO op_rh_v2_attendance_policy_versions(workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,incidence_deadline_days,possible_absence_threshold_minutes,early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,actor_portal_user_id,source,idempotency_key,incidence_authorization_rules_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    $stmt->bind_param('iissiiiiiiisss', $workplace, $version, $date, $timezone, $tolerance, $deadline, $threshold, $early, $duplicate, $exit, $actor, $source, $idem, $rulesJson);
     $stmt->execute();
     $stmt->close();
 };
-$insertPolicy($db, $localityA, 1, 20, 5, 60, $managerA, 't11-historical-a', [10, 5, 60]);
-$insertPolicy($db, $localityB, 1, 7, 2, 45, $managerB, 't11-historical-b', [8, 4, 90]);
+$configuredRules = [
+    'AUTHORIZED_LATENESS' => false,
+    'AUTHORIZED_EARLY_DEPARTURE' => false,
+    'VACATION' => true,
+    'PERMISSION' => true,
+    'DISABILITY' => true,
+    'OFFICIAL_MISSION' => true,
+];
+$insertPolicy($db, $localityA, 1, 20, 5, 60, $managerA, 't11-historical-a', [10, 5, 60], $configuredRules);
+$insertPolicy($db, $localityB, 1, 7, 2, 45, $managerB, 't11-historical-b', [8, 4, 90], $configuredRules);
 $insertPolicy($db, $localityC, 1, 9, 3, null, $managerC, 't11-historical-c-legacy', null);
 $historicalBefore = $db->query("SELECT id,workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,incidence_deadline_days,possible_absence_threshold_minutes,early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,actor_portal_user_id,source,idempotency_key,created_at_utc FROM op_rh_v2_attendance_policy_versions WHERE policy_version=1 ORDER BY workplace_id")->fetch_all(MYSQLI_ASSOC);
 $assert(count($historicalBefore) === 3 && (int)$historicalBefore[0]['possible_absence_threshold_minutes'] === 60 && (int)$historicalBefore[1]['possible_absence_threshold_minutes'] === 45 && $historicalBefore[2]['early_entry_allowed_minutes'] === null, 'fixture has distinct station policy snapshots and a legacy source without J1 V1.1 parameters');
@@ -117,14 +126,14 @@ $jwt = static function (int $userId) use ($secret): string {
     $body = $b64(json_encode(['iss' => 'portal3_auth', 'sub' => $userId, 'type' => 'access', 'exp' => time() + 3600], JSON_THROW_ON_ERROR));
     return $head . '.' . $body . '.' . $b64(hash_hmac('sha256', $head . '.' . $body, $secret, true));
 };
-$request = static function (string $method, string $uri, ?array $body, ?string $token, ?string $idempotency = null) use ($baseUrl): array {
+$request = static function (string $method, string $uri, ?array $body, ?string $token, ?string $idempotency = null, ?string $baseOverride = null) use ($baseUrl): array {
     $headers = ['Accept: application/json'];
     if ($body !== null) $headers[] = 'Content-Type: application/json';
     if ($token !== null) $headers[] = 'Authorization: Bearer ' . $token;
     if ($idempotency !== null) $headers[] = 'Idempotency-Key: ' . $idempotency;
     $options = ['http' => ['method' => $method, 'header' => implode("\r\n", $headers), 'ignore_errors' => true, 'timeout' => 8]];
     if ($body !== null) $options['http']['content'] = json_encode($body, JSON_THROW_ON_ERROR);
-    $raw = file_get_contents($baseUrl . $uri, false, stream_context_create($options));
+    $raw = file_get_contents(rtrim($baseOverride ?? $baseUrl, '/') . $uri, false, stream_context_create($options));
     $status = 0;
     foreach ($http_response_header ?? [] as $header) {
         if (preg_match('/^HTTP\/\S+\s+(\d{3})/', $header, $match)) $status = (int)$match[1];
@@ -354,6 +363,16 @@ $directorRead=$request('GET',$policyUri.'?workplace_id='.$localityB.'&effective_
 $assert($directorRead['status']===200 && ($directorRead['json']['data']['policy']['incidence_authorization_rules']['OFFICIAL_MISSION']??null)===true,'configured rules are returned by effective-date policy readback');
 $auditCount=(int)$db->query("SELECT COUNT(*) total FROM op_rh_v2_m11_configuration_audit WHERE permission_key='checador.configuracion.incidencias_autorizacion.editar' AND action='INCIDENCE_RULES_VERSIONED'")->fetch_assoc()['total'];
 $assert($auditCount===1,'rule configuration is recorded in existing M11 audit table');
+$cutBaseUrl = rtrim((string) getenv('CHECADOR_TEST_HTTP_BASE_D'), '/');
+$policyCountBeforeCut = (int) $db->query('SELECT COUNT(*) total FROM op_rh_v2_attendance_policy_versions')->fetch_assoc()['total'];
+$cutRead = $request('GET', $policyUri . '?workplace_id=' . $localityA . '&effective_date=' . rawurlencode($effectiveA), null, $tokenA, null, $cutBaseUrl);
+$cutPost = $request('POST', $policyUri, $explicitBody, $tokenA, 'cut-m11-post-must-not-write', $cutBaseUrl);
+$policyCountAfterCut = (int) $db->query('SELECT COUNT(*) total FROM op_rh_v2_attendance_policy_versions')->fetch_assoc()['total'];
+$assert($cutRead['status'] === 200 && (int) ($cutRead['json']['data']['policy']['workplace_id'] ?? 0) === $localityA,
+    'coordinated API writer cut preserves the authenticated M11 GET consumer');
+$assert($cutPost['status'] === 410 && ($cutPost['json']['error']['code'] ?? '') === 'M11_WRITER_TRANSFERRED'
+    && $policyCountAfterCut === $policyCountBeforeCut,
+    'coordinated API writer cut returns HTTP 410 before an M11 POST can create a policy version');
 require __DIR__ . '/v2_b02_late_exit_http_integration_tests.php';
 require __DIR__ . '/v2_prompt05_http_acceptance_tests.php';
 $db->close();

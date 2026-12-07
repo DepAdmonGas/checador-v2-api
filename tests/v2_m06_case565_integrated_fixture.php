@@ -9,15 +9,26 @@ $caseDate = '2026-12-04';
 $caseZone = 'America/Mexico_City';
 $caseStation = (int)$station;
 $casePhysical = (int)$physical;
-$casePolicy = (int)$policyId;
+$casePolicy = 0;
 $caseTemplate = (int)$template;
 $caseDevice = (int)$device;
-if ($caseStation !== 1 || $caseZone !== $zone) {
+if ($caseStation !== 1) {
     throw new RuntimeException('P10_REFERENCE_SYNTHETIC_STATION_OR_TIMEZONE_MISMATCH');
 }
 if ((int)$db->query("SELECT COUNT(*) n FROM op_rh_personal WHERE id=$caseWorker")->fetch_assoc()['n'] !== 0) {
     throw new RuntimeException('P10_SYNTHETIC_WORKER_ID_ALREADY_EXISTS');
 }
+
+// The general batch fixture chooses a timezone that keeps its open-window
+// test deterministic. Give the historical worker-565 case its own effective
+// Mexico City timezone/policy boundary so these local clock values match the
+// operational reference without changing any source event.
+$timezoneClose = $db->prepare("UPDATE op_rh_v2_localidades_zonas_horarias SET valido_hasta='2026-12-04' WHERE id_localidad=? AND valido_desde='2026-01-01' AND valido_hasta IS NULL");
+$timezoneClose->bind_param('i', $caseStation); $timezoneClose->execute(); $timezoneClose->close();
+$timezoneAdd = $db->prepare("INSERT INTO op_rh_v2_localidades_zonas_horarias(id_localidad,timezone_iana,valido_desde) VALUES(?,'America/Mexico_City','2026-12-04')");
+$timezoneAdd->bind_param('i', $caseStation); $timezoneAdd->execute(); $timezoneAdd->close();
+$policyAdd = $db->prepare("INSERT INTO op_rh_v2_attendance_policy_versions(workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,possible_absence_threshold_minutes,incidence_deadline_days,actor_portal_user_id,source,idempotency_key,early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,incidence_authorization_rules_json) VALUES(?,2,'2026-12-04','America/Mexico_City',20,60,5,1,'TEST','p10-reference-565-mexico-v1',10,5,60,?)");
+$policyAdd->bind_param('is', $caseStation, $incidenceRulesJson); $policyAdd->execute(); $casePolicy = (int)$policyAdd->insert_id; $policyAdd->close();
 
 $caseStartUtc = (new DateTimeImmutable($caseDate.' 06:00:00', new DateTimeZone($caseZone)))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
 $caseEndUtc = (new DateTimeImmutable($caseDate.' 14:00:00', new DateTimeZone($caseZone)))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
@@ -162,7 +173,7 @@ if (!$caseApplication || (int)$caseApplication['id_jornada_programada'] !== (int
     || empty($caseReadEvaluation['authorized_lateness']) || empty($caseReadEvaluation['effect_current'])
     || $caseReadEvaluation['automatic_lateness_status'] !== 'PROVISIONAL'
     || (int)($caseReadEvaluation['automatic_lateness_policy_id'] ?? 0) !== $casePolicy
-    || (int)($caseReadEvaluation['automatic_lateness_policy_version'] ?? 0) !== 1
+    || (int)($caseReadEvaluation['automatic_lateness_policy_version'] ?? 0) !== 2
     || (int)($caseReadEvaluation['automatic_lateness_policy_workplace_id'] ?? 0) !== $caseStation
     || (int)($caseReadEvaluation['lateness_tolerance_seconds'] ?? 0) !== 1200
     || (int)($caseReadEvaluation['lateness_entry_punch_id'] ?? 0) !== $caseEntryId
