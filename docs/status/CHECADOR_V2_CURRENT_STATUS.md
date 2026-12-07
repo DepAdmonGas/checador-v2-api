@@ -1,7 +1,7 @@
 # CHECADOR V2 — CANONICAL PROJECT STATUS
 
 **Document Status:** CANONICAL
-**Last Updated At:** 2026-11-03
+**Last Updated At:** 2026-12-07
 **Target Date:** 2026-12-31
 
 ---
@@ -13,14 +13,15 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 110f7aa0f24d75bec205520e9befdfaeb8338217015d38c928775d2e2602a0d7
-DELIVERY_ROADMAP_SHA256: 06e2d6080952dd74235885a4b3b80451ae9ac64e66bebd4906f55dd8668d5955
+ACTIVITY_LEDGER_SHA256: 28ab4f02ab880cff80e9f0053a163fd91be552e5aeb46fb05e4f2b7773040625
+DELIVERY_ROADMAP_SHA256: 4bef8a5c8b14eb21d31d958c8b5980c807c0911506c3631f74ca9c3249999ee8
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
 CURRENT_PHASE: POST_OCT12_STABILIZATION_AND_LEVEL2_READ_CONTINUATION
 LAST_COMPLETED_ACTIVITY: CHECADOR_V2_M11_CROSS_APPROVAL_AND_IMPLEMENTATION_V1
 CURRENT_ACTIVE_MILESTONE: V2.7_PREPRODUCTION_HARDENING_AND_CUTOVER_READINESS
+INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -31,6 +32,8 @@ TASK_CONSISTENT_WITH_CURRENT_STATUS: YES
 If `DOCUMENTATION_CONTEXT_LOADED` is not `YES` or `TASK_CONSISTENT_WITH_CURRENT_STATUS` is not `YES`, **STOP IMMEDIATELY**. No code modifications are authorized.
 
 If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source code without explicit project-owner authorization to reopen Lector development.
+
+`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means the independent JL01 line is now represented in this status; it is not an implementation authorization. V2.7 remains the active milestone for the operational Checador line.
 
 ---
 
@@ -58,6 +61,14 @@ If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source 
 - **Parallel Comparison Physical Model V1.1 Addendum Status:** FROZEN_V1.1 (SHA256: `451179ed195d6e8f7970f8cf5cb01c6a2a432e07b90f245d338e63197cfa6f66`)
 
 ---
+
+### Independent Evolution Line — ADMON GAS Labor Working Time 2027–2030 (JL01)
+
+- **Project line:** Independent from operational Checador; its approvals and acceptance criteria do not transfer to the operational line.
+- **Owner-approved scope (2026-12-07):** Normative contract, authorization addendum, pure LaborWorkingTimePolicyService, and isolated tests.
+- **Current state:** Owner-approved scoped implementation authorization is recorded in Entry 080; isolated code and focused tests are complete under Entry 081. Architecture Freeze V1.0 remains globally IMPLEMENTATION_AUTHORIZED: NO outside the explicit JL01 companion authorization.
+- **Boundaries:** No runtime integration, processor/Journey/M11 changes, Portal3, Lector, DB, migrations, real data, production, merge, or deployment.
+- **Operational milestone:** V2.7 remains unchanged and active. No operational activity is declared complete by JL01.
 
 ### Operational Architecture Principles:
 1. **Lector Autonomy:** Portal3 is NOT required for physical Lector runtime operations. Lector has its own operational login (`GET /acceso-empresa`), maintains its own active station session, and operates independently.
@@ -185,6 +196,36 @@ the frozen Shift Scheduling specifications were verified unchanged.
 - **Level 1 Contract:** `65e989f2611661fd47c80844ca427fafc146eece8f37025cab3c0917c78f7c3d`
 - **Level 2 Contract:** `7176c45aceb2bb59dba5470cd3b74f729a9bf5e3c797860e1dd752be3fb51a1c`
 - **AUTH-4 Evidence Report:** `117a6c3d72d610882c987ad5b030ae1e374714af164d04f5cc7323583f647924`
+
+### 8.2. JL01 independent-line and hash reconciliation (2026-12-07)
+
+The project owner explicitly established the separate ADMON GAS Labor Working Time 2027–2030 line and approved the preliminary JL01 scope. This changes neither the active operational milestone nor Architecture Freeze V1.0.
+
+The prior mandatory gate named Activity Ledger SHA-256 110f7aa0f24d75bec205520e9befdfaeb8338217015d38c928775d2e2602a0d7. Before this reconciliation, both the working ledger and its committed blob at base commit 1f91d5aa6acbbac0d78eb01a458f6859d40c09c0 hashed to dd6f2bacc93320edbc564a2c0350cde6ddd64384425406a8c89bbd3911c966c5. Entry 079 was then appended without editing prior entries; its addendum fingerprint was verified and recorded. At that reconciliation checkpoint, the ledger SHA-256 was b316f6215c25a463c9251fbf5a77b06e03c97c96ede9a05548939e8e8b4b7cf6. Later append-only authorization and completion entries are reflected in the current gate above and §8.4.
+
+The prior Delivery Roadmap hash was 06e2d6080952dd74235885a4b3b80451ae9ac64e66bebd4906f55dd8668d5955. An independent, unscheduled JL01 line was appended without changing existing 2026 milestone dates/statuses. At that reconciliation checkpoint, the roadmap SHA-256 was cc5646c001f5e9ed538972764cf25bee3bdc56ef6ec1152c7ee7a8251c00608b. Its later JL01 completion update is reflected in the current gate above.
+
+These values were computed from the actual files after their documented changes. The previous values remain recorded above for traceability. Architecture Freeze V1.0 remains byte-identical at SHA-256 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85. At this historical reconciliation point, scoped JL01 authorization was pending; subsequent approval and implementation are recorded in §§8.3–8.4.
+
+### 8.3. JL01 scoped implementation approval (2026-12-07)
+
+The project owner approved the exact supplemental authorization text in docs/v2/JL01_LABOR_WORKING_TIME_POLICY_AUTHORIZATION_ADDENDUM_V1.0.md. The approved candidate addendum SHA-256 was 23f3082ec86749ca5677cba994eb58bafb16ca1e0e285ff13c60a292a20932e1; the approved JL01 contract SHA-256 is 69e862633cd1707e8885d063931c16a1084c06a17ba32824ddcb4aa6eee9d708. The addendum now records the approval; its current SHA-256 is 157e6c162129a877ebcd53bca24b7f3521b71f1a57b7484c20c9b4ad2eaf40a4.
+
+Activity Ledger Entry 080 records the scoped authorization. At that point, the working Activity Ledger SHA-256 was c12f9f5ff45223a19e046993ffc3d3baa0b40cc08b6cc4f5b91481f23aa83f40 and the Delivery Roadmap hash was 81821ea82b21303a53016deca9951532af3db4ae965855bb42cf0ac6bc5f9830. The final append-only implementation records are in §8.4.
+
+Authorization is limited to the pure policy service and isolated tests plus their contract/tracing documents on feature/jl01-labor-working-time-policy. It excludes operational invocation/integration, database, migrations, real data, Portal3, Lector, Journey, J1/J2, M06/M11, processor, deployment, push, and merge. Architecture Freeze V1.0 remains unchanged at SHA-256 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85 and remains globally IMPLEMENTATION_AUTHORIZED: NO outside this scoped authorization.
+
+### 8.4. JL01 isolated implementation completion (2026-12-07)
+
+Following the owner-approved scoped authorization, JL01 implementation was completed only in `/tmp/checador-v2-api-jl01` on `feature/jl01-labor-working-time-policy`, based at `1f91d5aa6acbbac0d78eb01a458f6859d40c09c0`. Activity Ledger Entry 081 records the scope, files, and results. The focused suite passed 97/97; PHP syntax checks and `git diff --check` passed.
+
+The independent policy service does not access persistence, invoke operational code, calculate payable time, or claim legal compliance. Cross-year weekly treatment, multi-establishment aggregation, overnight/workweek attribution, and STPS electronic-record applicability remain pending in the JL01 contract. No operational activity is closed by this work. At this implementation-completion checkpoint, no push, merge, or deployment had occurred; the later branch-publication authorization is recorded in §8.5.
+
+Architecture Freeze V1.0 remains byte-identical, SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; its global `IMPLEMENTATION_AUTHORIZED: NO` remains unchanged outside the approved companion authorization. The final Activity Ledger and Delivery Roadmap hashes are recorded in the mandatory context gate above.
+
+### 8.5. JL01 independent branch publication approval (2026-12-07)
+
+After approving the 97/97 JL01 test result, the project owner authorized commit and push exclusively to `feature/jl01-labor-working-time-policy` in `/tmp/checador-v2-api-jl01`. Activity Ledger Entry 082 records the approval. This publication authority does not authorize merge to `work`, operational integration, runtime invocation, operational-file edits, DB/migrations, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze V1.0 remains unchanged.
 
 ## 9. LEVEL 1 NON-TELEGRAM DEVELOPMENT CLOSURE (2026-10-09)
 

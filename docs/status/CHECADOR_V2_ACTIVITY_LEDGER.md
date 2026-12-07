@@ -1258,3 +1258,55 @@
 - **STATUS:** `IMPLEMENTED; OPERATOR_SCHEMA_AND_GRANT_PREFLIGHT_REQUIRED`
 - **SCOPE:** Removed unused `session_uuid` from the admin-session query and reduced the documented SQL delta to the shared ledger, identity insertion, access-template columns, and session idle timestamp.
 - **VALIDATION:** Biometric suite 33/33 and PHP lint PASS. No SQL query, grant, DDL, database write, Plesk change or deployment performed.
+
+### Entry 079
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKING_TIME_EVOLUTION_JL01_GOVERNANCE
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent API policy track)
+- **TYPE:** OWNER_APPROVED_INDEPENDENT_LINE_AND_SCOPED_DESIGN
+- **STATUS:** SCOPE_APPROVED; IMPLEMENTATION_PENDING_SUPPLEMENTAL_AUTHORIZATION
+- **APPROVAL:** The project owner expressly established this new evolution line and approved the preliminary JL01 scope on 2026-12-07. This is separate from the current operational Checador track.
+- **BASE:** 1f91d5aa6acbbac0d78eb01a458f6859d40c09c0; branch feature/jl01-labor-working-time-policy; worktree /tmp/checador-v2-api-jl01.
+- **ARTIFACTS:** docs/v2/JL01_LABOR_WORKING_TIME_POLICY_CONTRACT_V1.0.md (SHA-256 69e862633cd1707e8885d063931c16a1084c06a17ba32824ddcb4aa6eee9d708); docs/v2/JL01_LABOR_WORKING_TIME_POLICY_AUTHORIZATION_ADDENDUM_V1.0.md (SHA-256 23f3082ec86749ca5677cba994eb58bafb16ca1e0e285ff13c60a292a20932e1).
+- **DECISIONS:** JL01 is a separate, pure, deterministic, versioned service design. No operational integration. Pending labor interpretations remain unresolved. Architecture Freeze V1.0 remains byte-identical with IMPLEMENTATION_AUTHORIZED: NO.
+- **GATE:** The user has not yet approved the exact supplemental authorization text required to implement the four-file slice while preserving the Freeze. No service or test source was implemented.
+- **VALIDATION:** Documentation review only. No code tests, database access, migration, production access, deployment, merge, or push.
+- **NEXT_STEP:** Obtain approval of the exact scoped supplemental authorization in the JL01 authorization addendum. Only then may the independent service and focused tests be implemented.
+
+### Entry 080
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKING_TIME_POLICY_IMPLEMENTATION_AUTHORIZATION_V1
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (JL01 independent line)
+- **TYPE:** OWNER_APPROVED_SCOPED_IMPLEMENTATION_AUTHORIZATION
+- **STATUS:** IMPLEMENTATION_AUTHORIZED; ISOLATED_DEVELOPMENT_IN_PROGRESS
+- **APPROVAL:** The project owner explicitly approved the exact supplemental authorization text in the JL01 addendum on 2026-12-07. Approved candidate addendum SHA-256: 23f3082ec86749ca5677cba994eb58bafb16ca1e0e285ff13c60a292a20932e1. Approved contract SHA-256: 69e862633cd1707e8885d063931c16a1084c06a17ba32824ddcb4aa6eee9d708.
+- **SCOPE:** Four JL01 files only: normative contract, LaborWorkingTimePolicyService, focused independent tests, and authorization/tracing addendum. Pure deterministic service, seconds as internal unit, no runtime call, persistence, DB, migration, real data, operational integration, external project, deployment, push, or merge.
+- **FREEZE:** Architecture Freeze V1.0 remains byte-identical and globally IMPLEMENTATION_AUTHORIZED: NO outside this scoped companion authorization.
+- **PENDING:** Labor interpretations identified in the contract remain explicitly unresolved and must not be encoded as legal conclusions.
+- **BASE:** 1f91d5aa6acbbac0d78eb01a458f6859d40c09c0; feature/jl01-labor-working-time-policy; /tmp/checador-v2-api-jl01.
+- **VALIDATION:** Implementation and focused tests are in progress; results will be recorded in a completion entry. No operational files or data are in scope.
+
+### Entry 081
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKING_TIME_POLICY_JL01_IMPLEMENTATION_V1
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL01 line)
+- **TYPE:** SCOPED_PURE_POLICY_COMPONENT_AND_ISOLATED_TESTS
+- **STATUS:** CODE_IMPLEMENTED; FOCUSED_TESTS_PASS; NOT_OPERATIONALLY_INTEGRATED
+- **AUTHORIZATION:** Owner approval for the exact scoped companion text recorded in Entry 080 and the JL01 addendum. Global Architecture Freeze `IMPLEMENTATION_AUTHORIZED: NO` remains unchanged outside JL01.
+- **FILES:** `docs/v2/JL01_LABOR_WORKING_TIME_POLICY_CONTRACT_V1.0.md`, `modelo/v2/labor/LaborWorkingTimePolicyService.php`, `tests/v2_labor_working_time_policy_tests.php`, `docs/v2/JL01_LABOR_WORKING_TIME_POLICY_AUTHORIZATION_ADDENDUM_V1.0.md`. Governance traceability updated additively in this ledger, Current Status and Delivery Roadmap; JL01 completion note added to API changelog.
+- **ARTIFACT_SHA256:** Final reviewed contract `639cb4e2d9cf30c532d9a47d069eb31118adb4ec7f19570721dfab3ac880a673`; service `ea5370c147d08c57074f448b184503b9398c989a7c8cbfb0ca3b3dfda1146ebe`; focused tests `2f0d42ccda29258606a331640466dc36383a3c4308ffd014a733787ca355c29d`; authorization addendum after publication approval and whitespace cleanup `228a5712d671a0e77d75cd16e40c18b22355449e22fd7231598c27a65a46d3c8`. Prior approval/implementation checkpoint fingerprints remain recorded above and in the addendum for traceability.
+- **BEHAVIOR:** Second-based immutable annual policies for 2026–2030; daily DAY/NIGHT/MIXED ceilings; separate contractual lower limits; candidate-only provisional comparisons; cross-year weeks return pending; interval classification labels elapsed spans without asserting worked time. No payable or legal-compliance conclusion; no cross-establishment aggregation.
+- **PENDING:** Labor-counsel interpretations documented in JL01 contract remain unresolved and unimplemented, including cross-year weekly cap treatment, employer-wide multi-establishment aggregation, weekly anchor/overnight attribution, and STPS electronic-record applicability.
+- **VALIDATION:** Service and test PHP syntax PASS; focused JL01 suite 97/97 PASS; `git diff --check` PASS. Freeze SHA-256 verified unchanged at `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`.
+- **ISOLATION:** Branch `feature/jl01-labor-working-time-policy`; worktree `/tmp/checador-v2-api-jl01`; base `1f91d5aa6acbbac0d78eb01a458f6859d40c09c0`. No runtime invocation, database access, migration, real data, operational module edit, deployment, push, or merge.
+- **NEXT_GATE:** Any runtime integration requires separate authorization and contract; no operational activation is implied by this implementation.
+
+### Entry 082
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKING_TIME_POLICY_JL01_BRANCH_PUBLICATION_AUTHORIZATION
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL01 line)
+- **TYPE:** OWNER_APPROVED_COMMIT_AND_PUSH_TO_FEATURE_BRANCH
+- **STATUS:** PUBLICATION_AUTHORIZED; RESULT_PENDING
+- **APPROVAL:** Following approval of the 97/97 test result, the owner expressly authorized commit and push exclusively to `feature/jl01-labor-working-time-policy` from `/tmp/checador-v2-api-jl01`.
+- **LIMITS:** No merge to `work`, runtime invocation, operational integration, operational-file changes, DB/migration, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze remains unchanged.
+- **VALIDATION BASIS:** Candidate service/contract/tests/addendum implementation hashes verified unchanged from the validated set; no test rerun requested or needed. `git diff --check` required before commit.

@@ -111,3 +111,14 @@ To resolve the naming collision between early product roadmaps and technical dep
 - [ ] Database least-privilege principal provisioning (SEC-E)
 - [ ] Edge perimeter rate limiting deployment following operational sign-off (SEC-D4)
 
+
+## 5. INDEPENDENT EVOLUTION LINE — ADMON GAS LABOR WORKING TIME 2027–2030
+
+- **Activity:** JL01 — LaborWorkingTimePolicyService
+- **Relationship to operational track:** Independent policy-only line; no changes to the current operational milestone sequence.
+- **Status as of 2026-12-07:** JL01 isolated implementation and focused tests completed under owner-approved scoped authorization; recorded in Activity Ledger Entry 081. Operational integration remains unauthorized.
+- **Scope:** Contract, pure deterministic policy service, and isolated technical tests on feature/jl01-labor-working-time-policy. No database, migration, runtime invocation, processor/Journey/M11 integration, Portal3, Lector, deployment, merge, or push.
+- **Legal decisions:** Cross-year week treatment, cross-establishment aggregation, and STPS electronic-record applicability remain pending; no compliance conclusion is authorized for unresolved cases.
+- **Schedule:** No dates are assigned by this entry. Existing 2026 milestone dates and statuses above are not changed; this track does not close or supersede them.
+- **Validation:** PHP syntax checks and `git diff --check` pass; focused JL01 suite passes 97/97. No DB, migration, real data, runtime invocation, deployment, push, or merge.
+- **Next gate:** Any runtime integration requires a separate approved activity and contract. JL01 policy component remains independent.

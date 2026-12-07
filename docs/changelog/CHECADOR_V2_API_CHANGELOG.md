@@ -1639,3 +1639,12 @@
 - **Validación:** Procesador 29/29, CLI/environment 28/28 y paridad de seguridad batch 10/10 PASS; PHP lint y `git diff --check` PASS. El diagnóstico enmascara mensajes no reconocidos, conserva sólo códigos de dominio permitidos y expone SQLSTATE/errno para excepciones mysqli.
 - **Límites:** Diagnóstico local; no se ejecutó ni modificó Plesk/PREPROD. Los cambios locales ajenos se preservan.
 - **Archivos:** `scripts/JourneyBatchProcessor.php`, `scripts/journey_processor.php`, pruebas focalizadas y este changelog.
+# 2026-12-07 — JL01 independent labor working-time policy
+
+### Entry 081
+- **Activity:** Owner-authorized, isolated `LaborWorkingTimePolicyService` component for the independent JL01 labor evolution line.
+- **Files added:** `docs/v2/JL01_LABOR_WORKING_TIME_POLICY_CONTRACT_V1.0.md`, `docs/v2/JL01_LABOR_WORKING_TIME_POLICY_AUTHORIZATION_ADDENDUM_V1.0.md`, `modelo/v2/labor/LaborWorkingTimePolicyService.php`, `tests/v2_labor_working_time_policy_tests.php`.
+- **Rules:** Effective-dated 2026–2030 ordinary and extraordinary weekly ceilings in integer seconds; day/night/mixed daily maxima; candidate comparisons against lower contractual limits; provisional results; local time-band classification. Cross-year weekly evaluation remains pending, and elapsed intervals are not treated as evidence of worked time.
+- **Validation:** Service/test PHP syntax PASS; focused JL01 suite 97/97 PASS; `git diff --check` PASS.
+- **Pending:** Labor-counsel interpretations remain unimplemented. No payable-time or legal-compliance conclusion; employer-wide cross-establishment aggregation remains unresolved.
+- **Database/operational impact:** None. No DB access, tables, migrations, real data, runtime invocation, automatic integration, Portal3/Lector/processor/J1/J2/M06/M11 changes, deployment, push, or merge. Architecture Freeze V1.0 remains unchanged.
