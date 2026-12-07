@@ -121,4 +121,5 @@ To resolve the naming collision between early product roadmaps and technical dep
 - **Legal decisions:** Cross-year week treatment, cross-establishment aggregation, and STPS electronic-record applicability remain pending; no compliance conclusion is authorized for unresolved cases.
 - **Schedule:** No dates are assigned by this entry. Existing 2026 milestone dates and statuses above are not changed; this track does not close or supersede them.
 - **Validation:** PHP syntax checks and `git diff --check` pass; focused JL01 suite passes 97/97. No DB, migration, real data, runtime invocation, deployment, push, or merge.
+- **Publication:** Implementation commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed to `origin/feature/jl01-labor-working-time-policy`; remote SHA matched at verification. No merge or deployment.
 - **Next gate:** Any runtime integration requires a separate approved activity and contract. JL01 policy component remains independent.

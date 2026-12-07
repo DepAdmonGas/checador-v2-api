@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 28ab4f02ab880cff80e9f0053a163fd91be552e5aeb46fb05e4f2b7773040625
-DELIVERY_ROADMAP_SHA256: 4bef8a5c8b14eb21d31d958c8b5980c807c0911506c3631f74ca9c3249999ee8
+ACTIVITY_LEDGER_SHA256: 9c261c685a73b58975f9a0982200beb156c8786cddb8ba6751310b5986e1435e
+DELIVERY_ROADMAP_SHA256: ac89459e6fe764f7f0f03308467bec5991a4e3fee99bdce34b391f7fe1e04b71
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -225,7 +225,7 @@ Architecture Freeze V1.0 remains byte-identical, SHA-256 `87bf3e714f7358cbdace5c
 
 ### 8.5. JL01 independent branch publication approval (2026-12-07)
 
-After approving the 97/97 JL01 test result, the project owner authorized commit and push exclusively to `feature/jl01-labor-working-time-policy` in `/tmp/checador-v2-api-jl01`. Activity Ledger Entry 082 records the approval. This publication authority does not authorize merge to `work`, operational integration, runtime invocation, operational-file edits, DB/migrations, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze V1.0 remains unchanged.
+After approving the 97/97 JL01 test result, the project owner authorized commit and push exclusively to `feature/jl01-labor-working-time-policy` in `/tmp/checador-v2-api-jl01`. Activity Ledger Entry 082 records the approval and publication result. The implementation commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed; the remote branch matched that SHA when checked. A follow-up traceability-only commit records the publication outcome. This publication authority did not authorize merge to `work`, operational integration, runtime invocation, operational-file edits, DB/migrations, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze V1.0 remains unchanged.
 
 ## 9. LEVEL 1 NON-TELEGRAM DEVELOPMENT CLOSURE (2026-10-09)
 

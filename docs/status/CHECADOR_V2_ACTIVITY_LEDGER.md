@@ -1306,7 +1306,8 @@
 - **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKING_TIME_POLICY_JL01_BRANCH_PUBLICATION_AUTHORIZATION
 - **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL01 line)
 - **TYPE:** OWNER_APPROVED_COMMIT_AND_PUSH_TO_FEATURE_BRANCH
-- **STATUS:** PUBLICATION_AUTHORIZED; RESULT_PENDING
+- **STATUS:** PUBLICATION_COMPLETED; REMOTE_HEAD_VERIFIED
 - **APPROVAL:** Following approval of the 97/97 test result, the owner expressly authorized commit and push exclusively to `feature/jl01-labor-working-time-policy` from `/tmp/checador-v2-api-jl01`.
 - **LIMITS:** No merge to `work`, runtime invocation, operational integration, operational-file changes, DB/migration, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze remains unchanged.
-- **VALIDATION BASIS:** Candidate service/contract/tests/addendum implementation hashes verified unchanged from the validated set; no test rerun requested or needed. `git diff --check` required before commit.
+- **VALIDATION BASIS:** The component commit passed `git diff --check`; PHP lint and 97/97 focused tests passed. No test rerun was needed before its publication because the validated service/test candidate remained unchanged.
+- **PUBLICATION RESULT:** Component commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed to `origin/feature/jl01-labor-working-time-policy`. `git ls-remote` returned the same SHA as local HEAD at verification. A subsequent traceability-only commit records this publication result; no merge or integration occurred.

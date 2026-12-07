@@ -134,3 +134,5 @@ Implementation was limited to the four §3 files on the specified branch/worktre
 ## 10. Independent branch publication approval
 
 On 2026-12-07, after reviewing the 97/97 JL01 test result, the project owner separately approved committing and pushing exclusively to `feature/jl01-labor-working-time-policy` from `/tmp/checador-v2-api-jl01`. This later approval authorizes publication of the isolated JL01 component and its JL01 authorization/result traceability only. It does not authorize merge to `work`, runtime invocation, operational integration, operational-file changes, database or migration work, Portal3, Lector, processor changes, deployment, or unrelated development. The Architecture Freeze and all global operational gates remain unchanged.
+
+**Publication result:** The JL01 implementation commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed to `origin/feature/jl01-labor-working-time-policy`; the remote reference matched that SHA during verification. No merge, runtime invocation, operational integration, or deployment followed. The final traceability record is committed separately on the same JL01 branch.
