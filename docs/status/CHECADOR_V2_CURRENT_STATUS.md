@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 9c261c685a73b58975f9a0982200beb156c8786cddb8ba6751310b5986e1435e
-DELIVERY_ROADMAP_SHA256: ac89459e6fe764f7f0f03308467bec5991a4e3fee99bdce34b391f7fe1e04b71
+ACTIVITY_LEDGER_SHA256: 0e9c97b00551a93c17f869d57e6b4b9996d3f6aa2f94e1fbc8ed507ebcdd0aec
+DELIVERY_ROADMAP_SHA256: f0f616c8aee9c46f3c147672ab41318b21234ac056283d48616a92aab5daa2bf
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -22,6 +22,7 @@ CURRENT_PHASE: POST_OCT12_STABILIZATION_AND_LEVEL2_READ_CONTINUATION
 LAST_COMPLETED_ACTIVITY: CHECADOR_V2_M11_CROSS_APPROVAL_AND_IMPLEMENTATION_V1
 CURRENT_ACTIVE_MILESTONE: V2.7_PREPRODUCTION_HARDENING_AND_CUTOVER_READINESS
 INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
+INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_NOT_PUBLISHED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -33,7 +34,7 @@ If `DOCUMENTATION_CONTEXT_LOADED` is not `YES` or `TASK_CONSISTENT_WITH_CURRENT_
 
 If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source code without explicit project-owner authorization to reopen Lector development.
 
-`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means the independent JL01 line is now represented in this status; it is not an implementation authorization. V2.7 remains the active milestone for the operational Checador line.
+`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means the independent JL01 and JL04 lines are represented in this status; each line's implementation scope is governed by its own companion authorization. It is not a blanket implementation authorization. V2.7 remains the active milestone for the operational Checador line.
 
 ---
 
@@ -69,6 +70,17 @@ If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source 
 - **Current state:** Owner-approved scoped implementation authorization is recorded in Entry 080; isolated code and focused tests are complete under Entry 081. Architecture Freeze V1.0 remains globally IMPLEMENTATION_AUTHORIZED: NO outside the explicit JL01 companion authorization.
 - **Boundaries:** No runtime integration, processor/Journey/M11 changes, Portal3, Lector, DB, migrations, real data, production, merge, or deployment.
 - **Operational milestone:** V2.7 remains unchanged and active. No operational activity is declared complete by JL01.
+
+### Independent Evolution Line — ADMON GAS Workplace Time Consolidation (JL04)
+
+- **Project line:** Independent from operational Checador, AS01, JL01, and JL06; authorization/acceptance does not transfer among lines.
+- **Owner-approved scope (2026-12-07):** JL04 contract, authorization addendum, pure deterministic LaborWorkplaceConsolidationService, and isolated tests.
+- **Current state:** Owner-approved exact companion authorization is recorded in Activity Ledger Entry 083; isolated service and tests are implemented and validated under Entry 084 on `feature/jl04-multi-workplace-working-time` from base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. No commit/push/merge was authorized or performed.
+- **Boundaries:** No operational read adapter, runtime integration, database, migrations, data access, J1/J2/M03/M06/M11 changes, processor, Portal3, Lector, deployment, commit, push, or merge.
+- **Legal state:** Cross-workplace/employer accumulation, employer identity, workweek anchor, overnight and cross-year treatment remain pending. No compliance/payable conclusion is permitted.
+- **Validation:** JL04 focused matrix 69/69 assertions across 29 cases; PHP syntax and `git diff --check` pass. No database, real data, runtime, or operational validation was performed.
+- **Next gate:** Review/publication requires separate authorization. Any operational reader/integration requires a separate contract and approval.
+- **Operational milestone:** V2.7 remains active. JL04 does not close any operational activity.
 
 ### Operational Architecture Principles:
 1. **Lector Autonomy:** Portal3 is NOT required for physical Lector runtime operations. Lector has its own operational login (`GET /acceso-empresa`), maintains its own active station session, and operates independently.
@@ -222,6 +234,12 @@ Following the owner-approved scoped authorization, JL01 implementation was compl
 The independent policy service does not access persistence, invoke operational code, calculate payable time, or claim legal compliance. Cross-year weekly treatment, multi-establishment aggregation, overnight/workweek attribution, and STPS electronic-record applicability remain pending in the JL01 contract. No operational activity is closed by this work. At this implementation-completion checkpoint, no push, merge, or deployment had occurred; the later branch-publication authorization is recorded in §8.5.
 
 Architecture Freeze V1.0 remains byte-identical, SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; its global `IMPLEMENTATION_AUTHORIZED: NO` remains unchanged outside the approved companion authorization. The final Activity Ledger and Delivery Roadmap hashes are recorded in the mandatory context gate above.
+
+### 8.6. JL04 scoped contract and implementation approval (2026-12-07)
+
+The project owner approved the JL04 contract and the exact implementation authorization in `docs/v2/JL04_MULTI_WORKPLACE_WORKING_TIME_AUTHORIZATION_ADDENDUM_V1.0.md`. The submitted contract candidate SHA-256 was `4741dc6b168f296229505076f6fa8be937a1a4031d1d1ca5e301a8657d22e63b`; the current whitespace-clean contract SHA-256 is `14dbc19419a8564269d5b4a85d3b04f8419744d65369f5c1d4c5a20c373a5ce7`. Activity Ledger Entry 083 records the approval. This scoped authorization applies only to JL04's four allowlisted files and the pure service/tests. It authorizes no runtime, DB, API-reader/adapter, operational integration, external project, deployment, commit, push, or merge.
+
+Architecture Freeze V1.0 remains byte-identical at SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global `IMPLEMENTATION_AUTHORIZED: NO` remains unchanged outside the JL04 companion authorization. Existing pending labor interpretations remain unresolved and unimplemented.
 
 ### 8.5. JL01 independent branch publication approval (2026-12-07)
 

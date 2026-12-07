@@ -1311,3 +1311,31 @@
 - **LIMITS:** No merge to `work`, runtime invocation, operational integration, operational-file changes, DB/migration, Portal3, Lector, processor changes, deployment, or unrelated work. Architecture Freeze remains unchanged.
 - **VALIDATION BASIS:** The component commit passed `git diff --check`; PHP lint and 97/97 focused tests passed. No test rerun was needed before its publication because the validated service/test candidate remained unchanged.
 - **PUBLICATION RESULT:** Component commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed to `origin/feature/jl01-labor-working-time-policy`. `git ls-remote` returned the same SHA as local HEAD at verification. A subsequent traceability-only commit records this publication result; no merge or integration occurred.
+
+### Entry 083
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKPLACE_CONSOLIDATION_JL04_SCOPED_AUTHORIZATION
+- **PROJECT:** ADMON GAS — Consolidación de Tiempo Laboral entre Workplaces (independent JL04 line)
+- **TYPE:** OWNER_APPROVED_CONTRACT_AND_COMPANION_IMPLEMENTATION_AUTHORIZATION
+- **STATUS:** IMPLEMENTATION_AUTHORIZED; ISOLATED_DEVELOPMENT_IN_PROGRESS
+- **APPROVAL:** The owner expressly approved the JL04 contract and exact authorization text in §8 of `docs/v2/JL04_MULTI_WORKPLACE_WORKING_TIME_AUTHORIZATION_ADDENDUM_V1.0.md` on 2026-12-07. Submitted contract SHA-256 `4741dc6b168f296229505076f6fa8be937a1a4031d1d1ca5e301a8657d22e63b`; current whitespace-clean contract SHA-256 `14dbc19419a8564269d5b4a85d3b04f8419744d65369f5c1d4c5a20c373a5ce7`. Approved addendum candidate SHA-256 `fecf98467b1b9794b094c5a5dabef429986e148320c07672e9b09da64ad475f9`; current approval-recorded addendum SHA-256 `808782ec7746997268447a98e81e927185d20e2c0e4a639a3e494ff30b400d26`.
+- **SCOPE:** Four JL04 files only: approved contract, pure deterministic service, isolated tests, and authorization/tracing addendum. Second-based output with persisted effective snapshots. No database, adapter/API, operational invocation, integration, real data, schema, deployment, commit, push, or merge.
+- **GOVERNANCE:** This is a scoped companion authorization; Architecture Freeze V1.0 remains unchanged and globally `IMPLEMENTATION_AUTHORIZED: NO` outside JL04. Current Status and Roadmap record JL04 as a separate line; operational V2.7 remains active.
+- **PENDING:** Legal accumulation across workplaces/employers, workweek anchor, night/overnight attribution, cross-year rules and employer identity remain unresolved and must not produce legal/payroll conclusions.
+- **BASE:** `b076bf9fc7e1afb719c38d588904f3471dd2046a`; branch `feature/jl04-multi-workplace-working-time`; worktree `/tmp/checador-v2-api-jl04`.
+- **NEXT:** Implement only the four authorized files; execute the full JL04 matrix; record results in a completion entry and changelog. No integration or publication is authorized.
+
+### Entry 084
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKPLACE_CONSOLIDATION_JL04_IMPLEMENTATION_V1
+- **PROJECT:** ADMON GAS — Consolidación de Tiempo Laboral entre Workplaces (independent JL04 line)
+- **TYPE:** SCOPED_PURE_SERVICE_AND_ISOLATED_TESTS
+- **STATUS:** IMPLEMENTED; FOCUSED_TESTS_PASS; NOT_OPERATIONALLY_INTEGRATED; NOT_PUBLISHED
+- **AUTHORIZATION:** Owner approval of the JL04 contract and the exact scoped companion text in Entry 083. No further implementation scope was inferred. Architecture Freeze remains globally `IMPLEMENTATION_AUTHORIZED: NO` outside this JL04 authorization.
+- **FILES:** `docs/v2/JL04_MULTI_WORKPLACE_WORKING_TIME_CONSOLIDATION_CONTRACT_V1.0.md` (SHA-256 `14dbc19419a8564269d5b4a85d3b04f8419744d65369f5c1d4c5a20c373a5ce7`); `modelo/v2/labor/LaborWorkplaceConsolidationService.php` (SHA-256 `3cd53a432bc6c0b540aebc26d1b969c5975df5713f28f61afd51ae3269772e68`); `tests/v2_labor_workplace_consolidation_tests.php` (SHA-256 `866bd18bff5b71bbdb2ad6cd21512e18a8c87f4cdd667607f21c8ea1b4246d57`); `docs/v2/JL04_MULTI_WORKPLACE_WORKING_TIME_AUTHORIZATION_ADDENDUM_V1.0.md` (SHA-256 `808782ec7746997268447a98e81e927185d20e2c0e4a639a3e494ff30b400d26`). Governance updates are additive in Current Status, Delivery Roadmap, this ledger, and the API changelog.
+- **BEHAVIOR:** Pure deterministic report over explicit persisted-source snapshots. Uses integer seconds; preserves worker-level totals, employer identity, workplace/physical-station breakdown and source traces; excludes historical revisions from totals; flags conflicting source IDs, punch ownership duplicates, and within/across-employer overlaps; keeps incomplete/unknown seconds nullable and provisional data separate. M06 and coverage remain provenance only. JL01 may be represented by immutable metadata only; no legal evaluation is invoked.
+- **PENDING:** Legal employer identity and multi-workplace accumulation, legal week anchor, overnight/day/week attribution, cross-year rules, human-confirmation meaning, and source snapshot completeness remain unresolved. No legal-compliance or payable-time conclusions are emitted.
+- **VALIDATION:** Focused JL04 tests PASS, 69 assertions / 29 cases. PHP syntax for service/tests PASS; `git diff --check` PASS. No database, real data, operational files, runtime invocation, or unrelated tests were accessed/run.
+- **ISOLATION:** Branch `feature/jl04-multi-workplace-working-time`; worktree `/tmp/checador-v2-api-jl04`; base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. JL01, operational files, and Architecture Freeze are unchanged; Freeze SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`.
+- **PUBLICATION:** No commit, push, merge, or deployment was performed; none is authorized by the implementation approval.
+- **NEXT_GATE:** Separate owner review/publication authorization for commit/push. Runtime integration requires a new contract and approval.
