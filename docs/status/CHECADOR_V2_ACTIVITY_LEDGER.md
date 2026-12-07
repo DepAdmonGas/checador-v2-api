@@ -1352,3 +1352,42 @@
 - **PUSH_RESULT:** Pushed to `origin/feature/jl04-multi-workplace-working-time`. `git ls-remote origin refs/heads/feature/jl04-multi-workplace-working-time` returned `9f3362025d6c3f3f638d153d04c281b5648cd3ac`, matching the component commit at verification.
 - **TRACEABILITY:** Current JL04 addendum SHA-256 after the publication record is `171a4a213edb738a0c0152e2e965396e5f894d9321a3c9f922db6f2f2232b288`. Current Status, Delivery Roadmap, Activity Ledger, and API changelog record the publication. This entry is included in a documentation-only follow-up commit/push; no integration is authorized.
 - **LIMITS:** No merge to `work`, runtime invocation, operational integration, DB/data access, migration, Portal3/Lector/processor changes, or deployment.
+
+### Entry 086
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_OVERTIME_ASSESSMENT_JL05_DESIGN
+- **PROJECT:** ADMON GAS — Control de Horas Extraordinarias (independent JL05 evolution line)
+- **TYPE:** FOCUSED_AUDIT_CONTRACT_AND_COMPANION_AUTHORIZATION_PROPOSAL
+- **STATUS:** DESIGN_PREPARED; OWNER_APPROVAL_PENDING; IMPLEMENTATION_NOT_AUTHORIZED
+- **BASE / ISOLATION:** `5cef807fa1f00f45c2e5466ad27202ab0a8fcc3c`; branch `feature/jl05-overtime-assessment`; worktree `/tmp/checador-v2-api-jl05`.
+- **DOCUMENTS:** `docs/v2/JL05_OVERTIME_ASSESSMENT_CONTRACT_V1.0.md` and `docs/v2/JL05_OVERTIME_ASSESSMENT_AUTHORIZATION_ADDENDUM_V1.0.md` are design/proposed authorization artifacts only. No code or executable tests were created. No implementation approval is inferred from the request to prepare a design.
+- **AUDIT:** Reused JL01 effective-dated policy snapshots, J2 persisted technical candidate seconds, JL04 workplace consolidation/provenance, and existing M06 administrative revision provenance. J2 candidate measures remain distinct; M06 has no verified dedicated overtime-authorization contract; M11 is not an overtime policy; JL02 contract source/interface is not implemented and was not invented.
+- **SCOPE / SAFEGUARDS:** Proposed pure deterministic snapshot service with integer seconds; preserve evidence without prior authorization; authorization does not decide legal classification/payment; unknown inputs do not become zero; no payroll/salary, legal compliance, DB, real data, runtime, integration, Portal3/Lector, operational modules, deploy, commit, push, or merge.
+- **PENDING:** Owner approval of contract and exact companion authorization; labor-counsel decisions enumerated in JL05 contract §10, including STPS scope/exceptions and temporal/employer attribution. No date/status in operational V2.7 was changed.
+- **GOVERNANCE:** Architecture Freeze was verified at SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85` and remains unchanged. JL05 is proposed as a separate design line only. Activity is not implementation complete or accepted.
+
+### Entry 087
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_OVERTIME_ASSESSMENT_JL05_IMPLEMENTATION_AUTHORIZATION
+- **PROJECT:** ADMON GAS — Control de Horas Extraordinarias (independent JL05 evolution line)
+- **TYPE:** OWNER_APPROVED_SCOPED_COMPANION_AUTHORIZATION_AND_IMPLEMENTATION
+- **STATUS:** IMPLEMENTED; FOCUSED_TESTS_PASS; NOT_OPERATIONALLY_INTEGRATED; NOT_PUBLISHED
+- **APPROVAL:** Owner approved JL05 contract V1.0 and the exact companion authorization in `docs/v2/JL05_OVERTIME_ASSESSMENT_AUTHORIZATION_ADDENDUM_V1.0.md` §6 on 2026-12-07. Approval is limited to the four files in addendum §3 and base `5cef807fa1f00f45c2e5466ad27202ab0a8fcc3c`.
+- **SCOPE:** Pure deterministic `LaborOvertimeAssessmentService` and isolated technical tests over explicit persisted-source snapshots; integer seconds; no DB, real data, persistence, salary/payroll, runtime, operational integration, commit, push, merge, or deployment.
+- **RULES:** No J1/J2 recalculation or historical revision sum; no additive sum of overlapping comparators; no automatic inference from outside-schedule time; preserve evidenced work without prior authorization; unknown individual contract remains unknown; unknown seconds never become zero; M06 incidence is not overtime approval; administrative approval is not payment; source trace retained.
+- **GOVERNANCE:** Architecture Freeze remains globally `IMPLEMENTATION_AUTHORIZED: NO` outside this explicit JL05 companion authorization. Freeze SHA-256 verified `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`. JL01/JL04 and operational files are outside scope.
+- **FILES / SHA-256:** `modelo/v2/labor/LaborOvertimeAssessmentService.php` (`7768a22698eba840b933f6058104f13d12cef20707cab49057ed4d9d362085e7`); `tests/v2_labor_overtime_assessment_tests.php` (`405c1f5d9e3f2fe228f06234cfdd7353568ca4e4aed5878c9d3d410ce64682a3`); contract (`383122efa16c9f8dcd7ad9c260cbbf6844f002a821db44df01a1d83016335f56`); addendum (`207a1bfaf2c9257eda109a0f8ab092188a1f12fe66ae6282fcf55cf21483bcb7`).
+- **VALIDATION:** Focused JL05 suite PASS, 97 assertions / 45 cases (the approved 28-case matrix plus edge cases); PHP syntax PASS for service and tests; `git diff --check` PASS.
+- **PENDING:** Legal interpretations in JL05 contract §10 remain unimplemented. Closure/publication requires separate approval. No commit, push, merge, deployment, or operational integration occurred.
+
+### Entry 088
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_OVERTIME_ASSESSMENT_JL05_CLOSURE_AND_PUBLICATION
+- **PROJECT:** ADMON GAS — Control de Horas Extraordinarias (independent JL05 evolution line)
+- **TYPE:** OWNER_APPROVED_TECHNICAL_CLOSURE_AND_SCOPED_PUBLICATION
+- **STATUS:** CLOSURE_APPROVED; CANDIDATE_VERIFIED; PUBLICATION_IN_PROGRESS
+- **APPROVAL:** Owner approved technical closure, commit, and push exclusively to `feature/jl05-overtime-assessment` in `/tmp/checador-v2-api-jl05`, based on `5cef807fa1f00f45c2e5466ad27202ab0a8fcc3c`.
+- **CANDIDATE:** Service SHA-256 `7768a22698eba840b933f6058104f13d12cef20707cab49057ed4d9d362085e7`; tests SHA-256 `405c1f5d9e3f2fe228f06234cfdd7353568ca4e4aed5878c9d3d410ce64682a3`; contract SHA-256 `cf01a976909a56cda08a571436c1509988caa8e298c9b90caa4dd8fd62ff8d05`; addendum SHA-256 `8c3d25a1759178e64f8c40d9ac0277dd4f972d4e99acb98d86e9e4a8d141a95b`. Service and test hashes match the previously validated 97-assertion / 45-case candidate; only Markdown trailing whitespace was removed from the contract/addendum for `git diff --check`; full tests were not rerun.
+- **ALLOWLIST:** The four JL05 files above and only these tracking documents: Activity Ledger, Current Status, Delivery Roadmap, and API Changelog. No JL01/JL04 or operational files are included.
+- **GOVERNANCE:** Freeze SHA-256 reverified as `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; no change to global authorization. Legal interpretations and payroll conclusions remain unimplemented and unauthorized. No runtime invocation or operational integration is authorized.
+- **PREPUBLICATION_CHECKS:** `git diff --check` PASS. JL01/JL04 and operational files verified unchanged. Component commit/push and remote synchronization are to be recorded after execution.

@@ -1647,6 +1647,25 @@
 - **Validación:** Procesador 29/29, CLI/environment 28/28 y paridad de seguridad batch 10/10 PASS; PHP lint y `git diff --check` PASS. El diagnóstico enmascara mensajes no reconocidos, conserva sólo códigos de dominio permitidos y expone SQLSTATE/errno para excepciones mysqli.
 - **Límites:** Diagnóstico local; no se ejecutó ni modificó Plesk/PREPROD. Los cambios locales ajenos se preservan.
 - **Archivos:** `scripts/JourneyBatchProcessor.php`, `scripts/journey_processor.php`, pruebas focalizadas y este changelog.
+
+## 2026-12-07 — JL05 design proposal (not implemented)
+- **Actividad:** Auditoría focalizada y contrato propuesto para `LaborOvertimeAssessmentService`, línea independiente de evaluación técnica de excedentes.
+- **Documentos:** `docs/v2/JL05_OVERTIME_ASSESSMENT_CONTRACT_V1.0.md` y `docs/v2/JL05_OVERTIME_ASSESSMENT_AUTHORIZATION_ADDENDUM_V1.0.md` (propuesta de autorización complementaria pendiente de aprobación).
+- **Diseño:** Reutiliza snapshots de política JL01, resultados persistidos J2 y consolidación/procedencia JL04. Distingue programación, contrato individual (si llega a existir fuente aprobada), evidencia completa/provisional/desconocida, candidatos técnicos y autorización administrativa. No calcula pago, salario o nómina ni declara cumplimiento. Conserva evidencia trabajada aunque no haya autorización previa.
+- **Pendientes:** JL02 no está implementado; no se inventó su interfaz. No se encontró contrato específico de autorización de horas extraordinarias en M06 ni regla de horas extra en M11. Interpretaciones laborales/STPS y decisiones empresariales siguen pendientes.
+- **Validación/impacto:** Diseño documental solamente; no se creó ni ejecutó código de servicio o pruebas; sin acceso a DB/datos reales, migraciones, runtime, integración, despliegue, commit, push o merge. Architecture Freeze permanece intacto. La implementación requiere aprobación del contrato y del texto literal del addendum.
+
+## 2026-12-07 — JL05 implementation authorization
+- **Actividad:** Aprobación expresa del contrato JL05 V1.0 y del texto literal de autorización complementaria; registro canónico en Activity Ledger Entry 087.
+- **Alcance autorizado:** Cuatro archivos allowlisted del addendum §3, en `feature/jl05-overtime-assessment`; servicio puro y pruebas aisladas con snapshots explícitos. Freeze global permanece `IMPLEMENTATION_AUTHORIZED: NO` fuera de la companion authorization JL05.
+- **Estado:** Implementación aislada completa y pruebas aprobadas; rama no publicada. Sin DB, datos reales, salario/nómina, runtime, integración, commit, push, merge o despliegue.
+- **Resultado:** `LaborOvertimeAssessmentService` implementado; pruebas JL05 PASS (97 aserciones / 45 casos); sintaxis PHP y `git diff --check` PASS. JL01/JL04, Freeze y archivos operativos sin cambios. Sin commit, push, merge, despliegue o integración; cierre/publicación requieren autorización separada.
+
+## 2026-12-07 — JL05 technical closure and scoped publication approval
+- **Actividad:** El propietario aprobó el cierre técnico, commit y push exclusivamente a `feature/jl05-overtime-assessment`; autorización registrada en Activity Ledger Entry 088.
+- **Verificación de candidato:** Las huellas SHA-256 del servicio (`7768a22698eba840b933f6058104f13d12cef20707cab49057ed4d9d362085e7`) y de las pruebas (`405c1f5d9e3f2fe228f06234cfdd7353568ca4e4aed5878c9d3d410ce64682a3`) coinciden con el candidato validado con 97 aserciones / 45 casos; no se repitió la suite. Las huellas actuales del contrato (`cf01a976909a56cda08a571436c1509988caa8e298c9b90caa4dd8fd62ff8d05`) y addendum (`8c3d25a1759178e64f8c40d9ac0277dd4f972d4e99acb98d86e9e4a8d141a95b`) reflejan sólo el retiro de espacios finales Markdown para `git diff --check`.
+- **Alcance documental:** Cuatro archivos JL05 y solo cuatro documentos de trazabilidad autorizados. `git diff --check` PASS; Freeze conserva el SHA-256 aprobado. Publicación remota y SHA final se registrarán después de verificarlos.
+- **Límites:** Sin cambio de JL01/JL04, archivos operativos, reglas jurídicas pendientes, cálculo de nómina o integración. Sin merge ni despliegue.
 # 2026-12-07 — JL01 independent labor working-time policy
 
 ### Entry 081
