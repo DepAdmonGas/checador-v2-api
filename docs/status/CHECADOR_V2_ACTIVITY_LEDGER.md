@@ -1339,3 +1339,16 @@
 - **ISOLATION:** Branch `feature/jl04-multi-workplace-working-time`; worktree `/tmp/checador-v2-api-jl04`; base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. JL01, operational files, and Architecture Freeze are unchanged; Freeze SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`.
 - **PUBLICATION:** No commit, push, merge, or deployment was performed; none is authorized by the implementation approval.
 - **NEXT_GATE:** Separate owner review/publication authorization for commit/push. Runtime integration requires a new contract and approval.
+
+### Entry 085
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_LABOR_WORKPLACE_CONSOLIDATION_JL04_BRANCH_PUBLICATION
+- **PROJECT:** ADMON GAS — Consolidación de Tiempo Laboral entre Workplaces (independent JL04 line)
+- **TYPE:** OWNER_APPROVED_FEATURE_BRANCH_COMMIT_AND_PUSH
+- **STATUS:** COMPONENT_COMMITTED_AND_PUSHED; REMOTE_HEAD_VERIFIED; NO_MERGE
+- **APPROVAL:** After accepting the 69/69 assertions in 29 cases, the owner expressly authorized commit and push exclusively on `feature/jl04-multi-workplace-working-time` in `/tmp/checador-v2-api-jl04` from base `b076bf9fc7e1afb719c38d588904f3471dd2046a`.
+- **PREPUBLICATION:** Reviewed the full eight-file candidate; `git diff --check` passed. Service/test SHA-256 matched Entry 084 exactly, so tests were not repeated. JL01 diff from base was empty; Architecture Freeze remained SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; no operational files were changed. Legal interpretations remain pending.
+- **COMPONENT_COMMIT:** `9f3362025d6c3f3f638d153d04c281b5648cd3ac` (`feat(jl04): consolidate workplace time snapshots`), containing only the four JL04 artifacts and four approved governance documents.
+- **PUSH_RESULT:** Pushed to `origin/feature/jl04-multi-workplace-working-time`. `git ls-remote origin refs/heads/feature/jl04-multi-workplace-working-time` returned `9f3362025d6c3f3f638d153d04c281b5648cd3ac`, matching the component commit at verification.
+- **TRACEABILITY:** Current JL04 addendum SHA-256 after the publication record is `171a4a213edb738a0c0152e2e965396e5f894d9321a3c9f922db6f2f2232b288`. Current Status, Delivery Roadmap, Activity Ledger, and API changelog record the publication. This entry is included in a documentation-only follow-up commit/push; no integration is authorized.
+- **LIMITS:** No merge to `work`, runtime invocation, operational integration, DB/data access, migration, Portal3/Lector/processor changes, or deployment.

@@ -128,9 +128,9 @@ To resolve the naming collision between early product roadmaps and technical dep
 
 - **Activity:** JL04 — LaborWorkplaceConsolidationService.
 - **Relationship to operational track:** Independent technical consolidation line; does not alter the V2.7 operational milestone, AS01, JL01, or JL06.
-- **Status as of 2026-12-07:** Owner-approved JL04 contract and scoped companion authorization are recorded in Activity Ledger Entry 083; isolated service and tests passed under Activity Ledger Entry 084 on `feature/jl04-multi-workplace-working-time` from JL01 base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. No commit/push/merge was authorized or performed.
+- **Status as of 2026-12-07:** Owner-approved implementation authorization and validation are recorded in Activity Ledger Entries 083–084. Following separate publication approval, component commit `9f3362025d6c3f3f638d153d04c281b5648cd3ac` was pushed to `origin/feature/jl04-multi-workplace-working-time`; remote matched at verification. No merge or operational integration occurred.
 - **Scope:** Pure deterministic service and isolated test only, plus their contract/addendum. No database, adapter, API, runtime invocation, processor/Journey changes, Portal3, Lector, real data, deployment, commit, push, or merge.
 - **Legal decisions:** Employer-wide accumulation, employer identity, weekly anchor, overnight attribution and cross-year treatment remain pending; no compliance/payable determination.
 - **Validation:** Focused JL04 matrix 69/69 assertions across 29 cases; PHP lint and `git diff --check` pass. No DB, real-data, runtime, or operational validation was performed.
 - **Schedule:** No dates are assigned; existing operational milestone dates and statuses are unchanged.
-- **Next gate:** Separate review/publication authorization is required. Any operational reader/integration requires a new contract and authorization.
+- **Next gate:** Any operational reader/integration requires a new contract and authorization.

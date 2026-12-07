@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 0e9c97b00551a93c17f869d57e6b4b9996d3f6aa2f94e1fbc8ed507ebcdd0aec
-DELIVERY_ROADMAP_SHA256: f0f616c8aee9c46f3c147672ab41318b21234ac056283d48616a92aab5daa2bf
+ACTIVITY_LEDGER_SHA256: 7d256f2bd139ed23ba369d9bc9f65b390fabae44aee8034f49cbe724528bcade
+DELIVERY_ROADMAP_SHA256: 67821a230898ceb4a803842eadc74c416ee340f5c004d435c15f4348b679ced1
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -22,7 +22,7 @@ CURRENT_PHASE: POST_OCT12_STABILIZATION_AND_LEVEL2_READ_CONTINUATION
 LAST_COMPLETED_ACTIVITY: CHECADOR_V2_M11_CROSS_APPROVAL_AND_IMPLEMENTATION_V1
 CURRENT_ACTIVE_MILESTONE: V2.7_PREPRODUCTION_HARDENING_AND_CUTOVER_READINESS
 INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
-INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_NOT_PUBLISHED
+INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_PUBLISHED_REMOTE_VERIFIED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -75,8 +75,8 @@ If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source 
 
 - **Project line:** Independent from operational Checador, AS01, JL01, and JL06; authorization/acceptance does not transfer among lines.
 - **Owner-approved scope (2026-12-07):** JL04 contract, authorization addendum, pure deterministic LaborWorkplaceConsolidationService, and isolated tests.
-- **Current state:** Owner-approved exact companion authorization is recorded in Activity Ledger Entry 083; isolated service and tests are implemented and validated under Entry 084 on `feature/jl04-multi-workplace-working-time` from base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. No commit/push/merge was authorized or performed.
-- **Boundaries:** No operational read adapter, runtime integration, database, migrations, data access, J1/J2/M03/M06/M11 changes, processor, Portal3, Lector, deployment, commit, push, or merge.
+- **Current state:** Owner-approved implementation scope is recorded in Entry 083 and completion in Entry 084. A separate publication approval was exercised under Entry 085: component commit `9f3362025d6c3f3f638d153d04c281b5648cd3ac` was pushed to `origin/feature/jl04-multi-workplace-working-time`; remote matched at verification. No merge was performed.
+- **Boundaries:** No operational read adapter, runtime integration, database, migrations, data access, J1/J2/M03/M06/M11 changes, processor, Portal3, Lector, deployment, merge, or operational integration.
 - **Legal state:** Cross-workplace/employer accumulation, employer identity, workweek anchor, overnight and cross-year treatment remain pending. No compliance/payable conclusion is permitted.
 - **Validation:** JL04 focused matrix 69/69 assertions across 29 cases; PHP syntax and `git diff --check` pass. No database, real data, runtime, or operational validation was performed.
 - **Next gate:** Review/publication requires separate authorization. Any operational reader/integration requires a separate contract and approval.

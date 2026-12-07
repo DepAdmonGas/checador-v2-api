@@ -104,3 +104,9 @@ Before implementation, record separately:
 - Architecture Freeze: SHA-256 remains `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global authorization remains `NO` outside this scoped companion authorization.
 - Isolation: branch `feature/jl04-multi-workplace-working-time`, worktree `/tmp/checador-v2-api-jl04`, base `b076bf9fc7e1afb719c38d588904f3471dd2046a`. No operational files changed; JL01 remains unchanged.
 - Publication: **NOT AUTHORIZED / NOT PERFORMED**. No commit, push, merge, or deployment.
+
+### Separate publication authorization and result
+
+- After the implementation close, the project owner separately authorized commit and push exclusively to `feature/jl04-multi-workplace-working-time` from this worktree. This later approval does not change the §8 implementation authorization or allow merge/integration.
+- Component commit `9f3362025d6c3f3f638d153d04c281b5648cd3ac` was pushed to `origin/feature/jl04-multi-workplace-working-time`; `git ls-remote` returned the same SHA at verification.
+- No merge to `work`, operational integration, runtime invocation, database/data access, migration, or deployment occurred.
