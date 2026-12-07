@@ -139,9 +139,9 @@ To resolve the naming collision between early product roadmaps and technical dep
 
 - **Activity:** JL05 — proposed `LaborOvertimeAssessmentService` design.
 - **Relationship to operational track:** Separate labor evolution line; does not change the active V2.7 milestone or authorize operational integration.
-- **Status as of 2026-12-07:** Contract and scoped companion authorization approved in Activity Ledger Entry 087; owner approved technical closure and branch-only publication in Entry 088. The previously validated candidate matches (97 assertions / 45 cases); publication is in progress. Not integrated.
+- **Status as of 2026-12-07:** Contract and scoped companion authorization approved in Activity Ledger Entry 087; owner approved technical closure and branch-only publication in Entry 088. The previously validated candidate matches (97 assertions / 45 cases); commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18` is published and the remote SHA is verified. Not integrated.
 - **Scope:** Pure deterministic assessment over explicit persisted-source snapshots with integer seconds, limited to the four files in addendum §3.
 - **Dependencies:** Read-only snapshots from JL01/JL04 and persisted J2 results only under a future separately approved caller contract. JL02 contract source and a dedicated overtime-authorization source are not implemented or assumed. No M11 overtime policy exists in the reviewed contract.
 - **Pending:** Labor counsel interpretations, including STPS registration scope/exceptions, contractual limits, workweek/overnight/cross-year attribution, rest/holiday treatment, employer aggregation, and legal/payment classification. Product decisions about administrative authorization source remain open.
 - **Schedule:** No dates assigned; existing operational milestone dates and statuses are unchanged.
-- **Next gate:** Verify remote branch synchronization and record the publication SHA. Operational integration remains separately unauthorized.
+- **Next gate:** Any operational integration requires its own contract and authorization. Operational integration remains separately unauthorized.

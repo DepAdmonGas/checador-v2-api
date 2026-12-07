@@ -1664,7 +1664,8 @@
 ## 2026-12-07 — JL05 technical closure and scoped publication approval
 - **Actividad:** El propietario aprobó el cierre técnico, commit y push exclusivamente a `feature/jl05-overtime-assessment`; autorización registrada en Activity Ledger Entry 088.
 - **Verificación de candidato:** Las huellas SHA-256 del servicio (`7768a22698eba840b933f6058104f13d12cef20707cab49057ed4d9d362085e7`) y de las pruebas (`405c1f5d9e3f2fe228f06234cfdd7353568ca4e4aed5878c9d3d410ce64682a3`) coinciden con el candidato validado con 97 aserciones / 45 casos; no se repitió la suite. Las huellas actuales del contrato (`cf01a976909a56cda08a571436c1509988caa8e298c9b90caa4dd8fd62ff8d05`) y addendum (`8c3d25a1759178e64f8c40d9ac0277dd4f972d4e99acb98d86e9e4a8d141a95b`) reflejan sólo el retiro de espacios finales Markdown para `git diff --check`.
-- **Alcance documental:** Cuatro archivos JL05 y solo cuatro documentos de trazabilidad autorizados. `git diff --check` PASS; Freeze conserva el SHA-256 aprobado. Publicación remota y SHA final se registrarán después de verificarlos.
+- **Alcance documental:** Cuatro archivos JL05 y solo cuatro documentos de trazabilidad autorizados. `git diff --check` PASS; Freeze conserva el SHA-256 aprobado.
+- **Publicación:** Commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18` enviado exclusivamente a `origin/feature/jl05-overtime-assessment`; la referencia remota devolvió el mismo SHA. El ledger, status, roadmap y changelog se actualizan en un commit documental separado.
 - **Límites:** Sin cambio de JL01/JL04, archivos operativos, reglas jurídicas pendientes, cálculo de nómina o integración. Sin merge ni despliegue.
 # 2026-12-07 — JL01 independent labor working-time policy
 

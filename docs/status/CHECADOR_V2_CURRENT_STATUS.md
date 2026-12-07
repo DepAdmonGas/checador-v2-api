@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 87d0b116964d1ec34531b43b4d360530652dbe1255a3a0c578830c7836abaffd
-DELIVERY_ROADMAP_SHA256: 06abc9e11624e303adb5e4f008e7008406601c21feb466450d567b424e3f189e
+ACTIVITY_LEDGER_SHA256: 42481aee7a0c4da7b466a97e015f86f8ff8b64992b81864d66df938cc58c3157
+DELIVERY_ROADMAP_SHA256: 4abc2b9723588fc19b52e97891d30bba11206e49bd2db80ad42eabb230f1ea74
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -23,7 +23,7 @@ LAST_COMPLETED_ACTIVITY: CHECADOR_V2_M11_CROSS_APPROVAL_AND_IMPLEMENTATION_V1
 CURRENT_ACTIVE_MILESTONE: V2.7_PREPRODUCTION_HARDENING_AND_CUTOVER_READINESS
 INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
 INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_PUBLISHED_REMOTE_VERIFIED
-INDEPENDENT_EVOLUTION_LINE_JL05: IMPLEMENTED_ISOLATED_TESTS_PASS_97_ASSERTIONS_45_CASES_CLOSURE_APPROVED_PUBLICATION_IN_PROGRESS_NOT_INTEGRATED
+INDEPENDENT_EVOLUTION_LINE_JL05: IMPLEMENTED_ISOLATED_TESTS_PASS_97_ASSERTIONS_45_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -86,7 +86,7 @@ If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source 
 ### Independent Evolution Line — ADMON GAS Overtime Assessment (JL05)
 
 - **Project line:** Independent technical assessment implementation; no operational Checador authorization is inferred.
-- **Status (2026-12-07):** Owner approved the JL05 contract and scoped companion authorization in Entry 087, then approved technical closure and branch-only publication in Entry 088. The exact previously validated candidate matches (97 assertions / 45 cases); publication is in progress. Not operationally integrated.
+- **Status (2026-12-07):** Owner approved the JL05 contract and scoped companion authorization in Entry 087, then approved technical closure and branch-only publication in Entry 088. The exact previously validated candidate matches (97 assertions / 45 cases); commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18` is published and the remote SHA was verified. Not operationally integrated.
 - **Scope:** Pure deterministic assessment over explicit persisted-source snapshots, integer seconds, and separated technical candidates. Only the four addendum §3 files are authorized.
 - **Dependencies:** JL01/JL04/J2 snapshots are proposed as read-only inputs under any later approved caller. JL02 contract interface and a dedicated overtime-authorization source are not implemented or assumed. M11 does not configure overtime.
 - **Pending:** Labor-counsel interpretations and enterprise decisions remain listed in the JL05 contract. No payment/compliance conclusion or operational integration is authorized. No merge or deployment is authorized.

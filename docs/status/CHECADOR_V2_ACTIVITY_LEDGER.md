@@ -1385,9 +1385,12 @@
 - **ACTIVITY_ID:** ADMON_GAS_LABOR_OVERTIME_ASSESSMENT_JL05_CLOSURE_AND_PUBLICATION
 - **PROJECT:** ADMON GAS — Control de Horas Extraordinarias (independent JL05 evolution line)
 - **TYPE:** OWNER_APPROVED_TECHNICAL_CLOSURE_AND_SCOPED_PUBLICATION
-- **STATUS:** CLOSURE_APPROVED; CANDIDATE_VERIFIED; PUBLICATION_IN_PROGRESS
+- **STATUS:** IMPLEMENTED; TESTS_PASS; COMMITTED_AND_PUBLISHED; REMOTE_SHA_VERIFIED; NOT_OPERATIONALLY_INTEGRATED
 - **APPROVAL:** Owner approved technical closure, commit, and push exclusively to `feature/jl05-overtime-assessment` in `/tmp/checador-v2-api-jl05`, based on `5cef807fa1f00f45c2e5466ad27202ab0a8fcc3c`.
 - **CANDIDATE:** Service SHA-256 `7768a22698eba840b933f6058104f13d12cef20707cab49057ed4d9d362085e7`; tests SHA-256 `405c1f5d9e3f2fe228f06234cfdd7353568ca4e4aed5878c9d3d410ce64682a3`; contract SHA-256 `cf01a976909a56cda08a571436c1509988caa8e298c9b90caa4dd8fd62ff8d05`; addendum SHA-256 `8c3d25a1759178e64f8c40d9ac0277dd4f972d4e99acb98d86e9e4a8d141a95b`. Service and test hashes match the previously validated 97-assertion / 45-case candidate; only Markdown trailing whitespace was removed from the contract/addendum for `git diff --check`; full tests were not rerun.
 - **ALLOWLIST:** The four JL05 files above and only these tracking documents: Activity Ledger, Current Status, Delivery Roadmap, and API Changelog. No JL01/JL04 or operational files are included.
 - **GOVERNANCE:** Freeze SHA-256 reverified as `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; no change to global authorization. Legal interpretations and payroll conclusions remain unimplemented and unauthorized. No runtime invocation or operational integration is authorized.
-- **PREPUBLICATION_CHECKS:** `git diff --check` PASS. JL01/JL04 and operational files verified unchanged. Component commit/push and remote synchronization are to be recorded after execution.
+- **PREPUBLICATION_CHECKS:** `git diff --check` PASS. JL01/JL04 and operational files verified unchanged. Full suite was not rerun because service/test SHA-256 remained identical to the approved 97-assertion / 45-case candidate.
+- **COMMIT / PUSH:** Component commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18`; pushed only to `origin/feature/jl05-overtime-assessment`. `git ls-remote` returned the same SHA. A documentation-only follow-up commit records this publication; no merge or deployment.
+- **TRACEABILITY:** This closure record and the Current Status, Delivery Roadmap, and API Changelog updates are limited to JL05 authorization, validation, commit, and publication. Global Freeze authorization and operational V2.7 status are unchanged.
+- **FINAL LIMITS:** JL05 remains an isolated component. No runtime invocation, operational integration, payroll calculation, legal classification, merge, or deployment is authorized.
