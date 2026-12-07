@@ -84,6 +84,13 @@ final class AttendancePolicyV2Controller
             ? trim($body['effective_from_local_date']) : '';
         $tolerance = self::nonNegativeInt($body['retardo_tolerance_minutes'] ?? null);
         $deadlineDays = self::nonNegativeInt($body['incidence_deadline_days'] ?? null);
+        $incidenceRulesProvided = array_key_exists('incidence_authorization_rules', $body);
+        $incidenceRules = $incidenceRulesProvided
+            ? self::normalizeIncidenceAuthorizationRules($body['incidence_authorization_rules']) : null;
+        if ($incidenceRulesProvided && $incidenceRules === null) {
+            $this->sendError('INVALID_INCIDENCE_AUTHORIZATION_RULES', 'Se requieren exactamente los seis tipos canónicos con una regla booleana por tipo.', 400);
+            return;
+        }
         $j1Fields = ['early_entry_allowed_minutes', 'duplicate_punch_window_minutes', 'exit_priority_window_minutes'];
         $j1Provided = array_filter($j1Fields, static fn(string $field): bool => array_key_exists($field, $body));
         $j1Explicit = count($j1Provided) === count($j1Fields);
@@ -126,6 +133,17 @@ final class AttendancePolicyV2Controller
                 $this->sendError('STATION_SCOPE_DENIED', 'La localidad solicitada está fuera del alcance autorizado.', 403);
                 return;
             }
+            if ($incidenceRulesProvided) {
+                $rulesAuthz = AttendancePolicyAuthorizationService::authorize($connection, $auth, AttendancePolicyAuthorizationService::INCIDENCE_RULES_EDIT);
+                if (!($rulesAuthz['success'] ?? false)) {
+                    $this->sendError((string) $rulesAuthz['status'], (string) $rulesAuthz['error'], (int) $rulesAuthz['code']);
+                    return;
+                }
+                if (!in_array($workplaceId, $rulesAuthz['authorized_workplaces'] ?? [], true)) {
+                    $this->sendError('STATION_SCOPE_DENIED', 'La localidad solicitada está fuera del alcance autorizado para configurar reglas.', 403);
+                    return;
+                }
+            }
 
             $connection->begin_transaction();
             try {
@@ -139,12 +157,16 @@ final class AttendancePolicyV2Controller
 
                 $existing = $this->findByIdempotency($connection, $workplaceId, $idempotencyKey);
                 if ($existing !== null) {
+                    $requestedRulesJson = $incidenceRulesProvided
+                        ? json_encode($incidenceRules, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
+                        : $this->findPreviousRulesJson($connection, $workplaceId, (int) $existing['policy_version']);
                     $thresholdMatches = !$possibleAbsenceProvided
                         || (($existing['possible_absence_threshold_minutes'] === null ? null : (int) $existing['possible_absence_threshold_minutes']) === $possibleAbsence);
                     $samePayload = (int) $existing['actor_portal_user_id'] === (int) $auth['user_id']
                         && (string) $existing['effective_from_local_date'] === $effectiveDate
                         && (int) $existing['retardo_tolerance_minutes'] === $tolerance
                         && (int) $existing['incidence_deadline_days'] === $deadlineDays
+                        && $this->canonicalStoredRulesJson($existing['incidence_authorization_rules_json'] ?? null) === $requestedRulesJson
                         && $thresholdMatches
                         && (!$j1Explicit || ((int) $existing['early_entry_allowed_minutes'] === $j1Input['early_entry_allowed_minutes']
                             && (int) $existing['duplicate_punch_window_minutes'] === $j1Input['duplicate_punch_window_minutes']
@@ -165,7 +187,8 @@ final class AttendancePolicyV2Controller
 
                 $latestStmt = $connection->prepare(
                     'SELECT id, policy_version, effective_from_local_date, possible_absence_threshold_minutes, '
-                    . 'early_entry_allowed_minutes, duplicate_punch_window_minutes, exit_priority_window_minutes '
+                    . 'early_entry_allowed_minutes, duplicate_punch_window_minutes, exit_priority_window_minutes, '
+                    . 'incidence_authorization_rules_json '
                     . 'FROM op_rh_v2_attendance_policy_versions '
                     . 'WHERE workplace_id = ? ORDER BY policy_version DESC LIMIT 1 FOR UPDATE'
                 );
@@ -198,26 +221,39 @@ final class AttendancePolicyV2Controller
                 if ($thresholdToPersist !== null && !self::possibleAbsenceExceedsTolerance($thresholdToPersist, $tolerance)) {
                     throw new DomainException('POLICY_THRESHOLD_INCOMPATIBLE');
                 }
+                $rulesToPersist = $incidenceRulesProvided
+                    ? json_encode($incidenceRules, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
+                    : ($latest === null ? null : $this->canonicalStoredRulesJson($latest['incidence_authorization_rules_json'] ?? null));
 
                 $insert = $connection->prepare(
                     'INSERT INTO op_rh_v2_attendance_policy_versions '
                     . '(workplace_id, policy_version, effective_from_local_date, timezone_id, '
-                    . 'retardo_tolerance_minutes, incidence_deadline_days, possible_absence_threshold_minutes, '
+                    . 'retardo_tolerance_minutes, incidence_deadline_days, incidence_authorization_rules_json, possible_absence_threshold_minutes, '
                     . 'early_entry_allowed_minutes, duplicate_punch_window_minutes, exit_priority_window_minutes, '
                     . 'actor_portal_user_id, source, idempotency_key) '
-                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
+                    . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'PORTAL3_ADMIN\', ?)'
                 );
                 if (!$insert) throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
                 $actorId = (int) $auth['user_id'];
                 $earlyEntry = $j1Policy['early_entry_minutes'];
                 $duplicateWindow = $j1Policy['repeat_minutes'];
                 $exitPriority = $j1Policy['exit_priority_minutes'];
-                $insert->bind_param('iissiiiiiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $thresholdToPersist, $earlyEntry, $duplicateWindow, $exitPriority, $actorId, $idempotencyKey);
+                $insert->bind_param('iissiisiiiiis', $workplaceId, $policyVersion, $effectiveDate, $timezone, $tolerance, $deadlineDays, $rulesToPersist, $thresholdToPersist, $earlyEntry, $duplicateWindow, $exitPriority, $actorId, $idempotencyKey);
                 if (!$insert->execute()) {
                     if ((int) $insert->errno === 1062) throw new DomainException('POLICY_VERSION_DATE_CONFLICT');
                     throw new RuntimeException('POLICY_WRITE_UNAVAILABLE');
                 }
                 $id = (int) $connection->insert_id;
+                $auditPermission = $incidenceRulesProvided
+                    ? AttendancePolicyAuthorizationService::INCIDENCE_RULES_EDIT
+                    : AttendancePolicyAuthorizationService::EDIT;
+                $auditAction = $incidenceRulesProvided
+                    ? 'INCIDENCE_RULES_VERSIONED' : 'POLICY_VERSION_CREATED';
+                $audit = $connection->prepare('INSERT INTO op_rh_v2_m11_configuration_audit (actor_portal_user_id,permission_key,workplace_id,entity_type,entity_id,action,created_at_utc) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP())');
+                if (!$audit) throw new RuntimeException('POLICY_AUDIT_UNAVAILABLE');
+                $entityType = 'ATTENDANCE_POLICY';
+                $audit->bind_param('isisis', $actorId, $auditPermission, $workplaceId, $entityType, $id, $auditAction);
+                if (!$audit->execute()) throw new RuntimeException('POLICY_AUDIT_WRITE_FAILED');
                 $readbackStmt = $connection->prepare('SELECT * FROM op_rh_v2_attendance_policy_versions WHERE id = ? AND workplace_id = ? LIMIT 1');
                 if (!$readbackStmt) throw new RuntimeException('POLICY_READBACK_UNAVAILABLE');
                 $readbackStmt->bind_param('ii', $id, $workplaceId);
@@ -228,6 +264,7 @@ final class AttendancePolicyV2Controller
                     || (string) $created['timezone_id'] !== $timezone
                     || (int) $created['retardo_tolerance_minutes'] !== $tolerance
                     || (int) $created['incidence_deadline_days'] !== $deadlineDays
+                    || $this->canonicalStoredRulesJson($created['incidence_authorization_rules_json'] ?? null) !== $rulesToPersist
                     || (($created['possible_absence_threshold_minutes'] === null ? null : (int) $created['possible_absence_threshold_minutes']) !== $thresholdToPersist)
                     || (int) $created['early_entry_allowed_minutes'] !== $earlyEntry
                     || (int) $created['duplicate_punch_window_minutes'] !== $duplicateWindow
@@ -244,8 +281,9 @@ final class AttendancePolicyV2Controller
                     : (in_array($exception->getMessage(), ['POLICY_MUST_BE_PROSPECTIVE', 'POLICY_VERSION_DATE_CONFLICT', 'POLICY_THRESHOLD_INCOMPATIBLE', 'J1_POLICY_PARAMETERS_UNAVAILABLE'], true) ? 422
                         : ($exception->getMessage() === 'WORKPLACE_NOT_FOUND' ? 404 : 503));
                 $this->sendError($exception->getMessage(), $this->domainMessage($exception->getMessage()), $status);
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
                 $connection->rollback();
+                error_log('M11 attendance policy write rolled back: ' . $exception->getMessage());
                 $this->sendError('SERVER_ERROR', 'No fue posible guardar y verificar la nueva política.', 503);
             }
         } catch (Throwable) {
@@ -304,6 +342,7 @@ final class AttendancePolicyV2Controller
 
     private function normalizePolicy(array $row): array
     {
+        $incidenceRules = $this->decodeIncidenceAuthorizationRules($row['incidence_authorization_rules_json'] ?? null);
         return [
             'id' => (int) $row['id'],
             'workplace_id' => (int) $row['workplace_id'],
@@ -312,6 +351,8 @@ final class AttendancePolicyV2Controller
             'timezone_id' => (string) $row['timezone_id'],
             'retardo_tolerance_minutes' => (int) $row['retardo_tolerance_minutes'],
             'incidence_deadline_days' => (int) $row['incidence_deadline_days'],
+            'incidence_authorization_rules' => $incidenceRules,
+            'incidence_authorization_configured' => $incidenceRules !== null,
             'possible_absence_threshold_minutes' => $row['possible_absence_threshold_minutes'] === null ? null : (int) $row['possible_absence_threshold_minutes'],
             'early_entry_allowed_minutes' => !isset($row['early_entry_allowed_minutes']) ? null : (int) $row['early_entry_allowed_minutes'],
             'duplicate_punch_window_minutes' => !isset($row['duplicate_punch_window_minutes']) ? null : (int) $row['duplicate_punch_window_minutes'],
@@ -320,6 +361,61 @@ final class AttendancePolicyV2Controller
             'source' => (string) $row['source'],
             'created_at_utc' => (string) $row['created_at_utc'],
         ];
+    }
+
+    /** @return array<string,bool>|null */
+    private static function normalizeIncidenceAuthorizationRules(mixed $input): ?array
+    {
+        $types = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION'];
+        if (!is_array($input) || !array_is_list($input) || count($input) !== count($types)) return null;
+        $result = [];
+        foreach ($input as $entry) {
+            if (!is_array($entry) || count($entry) !== 2 || !isset($entry['type']) || !is_string($entry['type'])
+                || !array_key_exists('requires_direction_approval', $entry)
+                || !is_bool($entry['requires_direction_approval'])
+                || !in_array($entry['type'], $types, true) || array_key_exists($entry['type'], $result)) return null;
+            $result[$entry['type']] = $entry['requires_direction_approval'];
+        }
+        foreach ($types as $type) if (!array_key_exists($type, $result)) return null;
+        $ordered = [];
+        foreach ($types as $type) $ordered[$type] = $result[$type];
+        return $ordered;
+    }
+
+    /** @return array<string,bool>|null */
+    private function decodeIncidenceAuthorizationRules(mixed $json): ?array
+    {
+        if (!is_string($json) || $json === '') return null;
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded) || array_is_list($decoded)) return null;
+        $types = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION'];
+        if (count($decoded) !== count($types)) return null;
+        $ordered = [];
+        foreach ($types as $type) {
+            if (!array_key_exists($type, $decoded) || !is_bool($decoded[$type])) return null;
+            $ordered[$type] = $decoded[$type];
+        }
+        foreach ($decoded as $key => $_) if (!in_array($key, $types, true)) return null;
+        return $ordered;
+    }
+
+    private function canonicalStoredRulesJson(mixed $json): ?string
+    {
+        $rules = $this->decodeIncidenceAuthorizationRules($json);
+        return $rules === null ? null : json_encode($rules, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    private function findPreviousRulesJson($connection, int $workplaceId, int $policyVersion): ?string
+    {
+        if ($policyVersion <= 1) return null;
+        $stmt = $connection->prepare('SELECT incidence_authorization_rules_json FROM op_rh_v2_attendance_policy_versions WHERE workplace_id=? AND policy_version=? LIMIT 1');
+        if (!$stmt) throw new RuntimeException('POLICY_READ_UNAVAILABLE');
+        $previousVersion = $policyVersion - 1;
+        $stmt->bind_param('ii', $workplaceId, $previousVersion);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        return $row === null ? null : $this->canonicalStoredRulesJson($row['incidence_authorization_rules_json'] ?? null);
     }
 
     private static function positiveInt(mixed $value): ?int

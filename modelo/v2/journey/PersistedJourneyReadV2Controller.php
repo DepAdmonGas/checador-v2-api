@@ -142,7 +142,10 @@ final class PersistedJourneyReadV2Controller
                 $segments = $this->segments($db, $calcId, $timezone);
                 $punches = $this->punches($db, $pareoId);
                 $incidences = $this->appliedIncidences($db, $programadaId);
-                if ($segments === null || $punches === null || $incidences === null) {
+                $administrativeEvaluation = $this->administrativeEvaluation(
+                    $db, $programadaId, $calcId
+                );
+                if ($segments === null || $punches === null || $incidences === null || $administrativeEvaluation === false) {
                     $this->error(503, 'SOURCE_UNAVAILABLE'); return;
                 }
                 $isPartial = $timezone === null;
@@ -168,7 +171,10 @@ final class PersistedJourneyReadV2Controller
                     'exit_utc' => $row['exit_utc'] ?? null, 'exit_raw' => $row['exit_raw'] ?? null,
                     'exit_method' => $row['exit_method'] ?? null, 'exit_device_id' => $row['exit_device_id'] !== null ? (int)$row['exit_device_id'] : null,
                     'exit_event_uuid' => $row['exit_uuid'] ?? null,
+                    'seconds_lateness' => array_sum(array_map(static fn(array $segment): int => max(0, (int)($segment['delta_llegada_segundos'] ?? 0)), $segments)),
+                    'seconds_early_departure' => array_sum(array_map(static fn(array $segment): int => max(0, (int)($segment['delta_salida_segundos'] ?? 0)), $segments)),
                     'segments' => $segments, 'raw_punches' => $punches, 'incidences' => $incidences,
+                    'administrative_evaluation' => $administrativeEvaluation,
                     'projection_state' => $isPartial ? 'PARTIAL' : 'COMPLETE',
                 ];
             }
@@ -234,6 +240,93 @@ final class PersistedJourneyReadV2Controller
             LEFT JOIN op_rh_v2_incidencias_revisiones ir ON ir.id = ia.id_incidencia_revision
             LEFT JOIN op_rh_v2_incidencias_maestro im ON im.id = ir.id_incidencia_maestro
             WHERE ia.id_jornada_programada = ? ORDER BY ia.fecha_jornada_local ASC, im.uuid_incidencia ASC', 'i', [$programadaId]);
+    }
+
+    /** Return the canonical persisted M06 result linked to the latest evaluation. */
+    private function administrativeEvaluation(mysqli $db, int $shiftId, int $calculationId): array|false|null
+    {
+        if ($shiftId < 1 || $calculationId < 1) return null;
+        $rows = $this->all($db, 'SELECT id, id_calculo_jornada, revision_numero, version_algoritmo_admin, version_politica,
+            estado_evaluacion, estado_revision_humana, revisado_por_usuario_id, revisado_por_puesto_id,
+            motivo_revision_humana, creado_at_utc FROM op_rh_v2_evaluaciones_administrativas
+            WHERE id_jornada_programada = ? AND id_calculo_jornada = ?
+            ORDER BY revision_numero DESC, id DESC LIMIT 1', 'ii', [$shiftId, $calculationId]);
+        if ($rows === null) return false;
+        if ($rows === []) return null;
+        $evaluation = $rows[0];
+        $evaluationId = (int)$evaluation['id'];
+        $administrativeStatus = (string)$evaluation['estado_evaluacion'];
+        $links = $this->all($db, 'SELECT ei.id_incidencia_aplicacion, a.estado_aplicacion,
+            m.uuid_incidencia, m.tipo_incidencia, m.estado_actual,
+            r.id revision_id, r.revision_numero incidence_revision, r.estado_revision,
+            r.motivo, r.creado_por_usuario_id, r.aprobado_por_usuario_id, r.creado_at_utc revision_created_at_utc, r.id_politica_m11,
+            p.workplace_id policy_workplace_id, p.policy_version, p.incidence_authorization_rules_json
+            FROM op_rh_v2_evaluaciones_incidencias ei
+            JOIN op_rh_v2_incidencias_aplicaciones a ON a.id = ei.id_incidencia_aplicacion
+            JOIN op_rh_v2_incidencias_revisiones r ON r.id = a.id_incidencia_revision
+            JOIN op_rh_v2_incidencias_maestro m ON m.id = r.id_incidencia_maestro
+            LEFT JOIN op_rh_v2_attendance_policy_versions p ON p.id = r.id_politica_m11
+            WHERE ei.id_evaluacion_administrativa = ? ORDER BY ei.id_incidencia_aplicacion ASC',
+            'i', [$evaluationId]);
+        if ($links === null) return false;
+        $incidences = [];
+        foreach ($links as $link) {
+            $rules = null;
+            if (is_string($link['incidence_authorization_rules_json'] ?? null)) {
+                $decoded = json_decode($link['incidence_authorization_rules_json'], true);
+                $type = (string)$link['tipo_incidencia'];
+                $canonicalTypes = ['AUTHORIZED_LATENESS','AUTHORIZED_EARLY_DEPARTURE','VACATION','PERMISSION','DISABILITY','OFFICIAL_MISSION'];
+                $validRules = is_array($decoded) && !array_is_list($decoded) && count($decoded) === count($canonicalTypes);
+                if ($validRules) {
+                    foreach ($canonicalTypes as $canonicalType) {
+                        if (!array_key_exists($canonicalType, $decoded) || !is_bool($decoded[$canonicalType])) {
+                            $validRules = false;
+                            break;
+                        }
+                    }
+                }
+                if ($validRules && in_array($type, $canonicalTypes, true)) {
+                    $rules = $decoded;
+                }
+            }
+            $requiresDirection = $rules === null ? null : $rules[(string)$link['tipo_incidencia']];
+            $incidences[] = [
+                'application_id' => (int)$link['id_incidencia_aplicacion'],
+                'application_status' => (string)$link['estado_aplicacion'],
+                'incidence_uuid' => (string)$link['uuid_incidencia'],
+                'type' => (string)$link['tipo_incidencia'],
+                'incidence_status' => (string)$link['estado_actual'],
+                'revision_id' => (int)$link['revision_id'],
+                'revision_number' => (int)$link['incidence_revision'],
+                'revision_status' => (string)$link['estado_revision'],
+                'reason' => $link['motivo'] === null ? null : (string)$link['motivo'],
+                'created_by_user_id' => $link['creado_por_usuario_id'] === null ? null : (int)$link['creado_por_usuario_id'],
+                'approved_by_user_id' => $link['aprobado_por_usuario_id'] === null ? null : (int)$link['aprobado_por_usuario_id'],
+                'policy_id' => $link['id_politica_m11'] === null ? null : (int)$link['id_politica_m11'],
+                'policy_workplace_id' => $link['policy_workplace_id'] === null ? null : (int)$link['policy_workplace_id'],
+                'policy_version' => $link['policy_version'] === null ? null : (int)$link['policy_version'],
+                'requires_direction_approval' => $requiresDirection,
+                'created_at_utc' => $link['revision_created_at_utc'] === null ? null : (string)$link['revision_created_at_utc'],
+            ];
+        }
+        return [
+            'evaluation_id' => $evaluationId,
+            'evaluation_revision' => (int)$evaluation['revision_numero'],
+            'calculation_revision_id' => (int)$evaluation['id_calculo_jornada'],
+            'revision_number' => (int)$evaluation['revision_numero'],
+            'algorithm_version' => (string)$evaluation['version_algoritmo_admin'],
+            'policy_version' => (string)$evaluation['version_politica'],
+            'administrative_status' => $administrativeStatus,
+            'authorized_lateness' => $administrativeStatus === 'AUTHORIZED_LATENESS_APPLIED',
+            'authorized_early_departure' => $administrativeStatus === 'EARLY_DEPARTURE_AUTHORIZED',
+            'official_mission_applied' => $administrativeStatus === 'OFFICIAL_MISSION_APPLIED',
+            'human_review_status' => (string)$evaluation['estado_revision_humana'],
+            'reviewed_by_user_id' => $evaluation['revisado_por_usuario_id'] === null ? null : (int)$evaluation['revisado_por_usuario_id'],
+            'reviewed_by_position_id' => $evaluation['revisado_por_puesto_id'] === null ? null : (int)$evaluation['revisado_por_puesto_id'],
+            'human_decision_reason' => $evaluation['motivo_revision_humana'] === null ? null : (string)$evaluation['motivo_revision_humana'],
+            'created_at_utc' => (string)$evaluation['creado_at_utc'],
+            'incidence_applications' => $incidences,
+        ];
     }
 
     private function one(mysqli $db, string $sql, string $types, array $params): ?array

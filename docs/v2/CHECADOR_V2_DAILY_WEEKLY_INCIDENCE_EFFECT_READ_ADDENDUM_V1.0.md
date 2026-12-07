@@ -1,0 +1,7 @@
+# Daily and weekly attendance incidence-effect read addendum V1.0
+
+**Status:** Owner-authorized 2026-12-07. Extends existing persisted evaluation reads; Portal3 must not recalculate results.
+
+Daily and weekly reads expose, for each scheduled shift, the latest persisted administrative evaluation and its provenance: `evaluation_id`, `evaluation_revision`, `administrative_status`, `human_review_status`, `calculation_revision_id`, `incidence_applications[]` containing `application_id`, `incidence_revision_id`, canonical `type`, `revision_number`, `revision_status`, `requires_direction_approval`, `policy_id`, `policy_version`, creator/approver IDs, reason and UTC creation time; objective `seconds_lateness`, `seconds_early_departure`, actual entry/exit timestamps; and explicit `lateness_authorized`, `early_departure_authorized`, `official_mission_applied` booleans. Unavailable is distinct from empty.
+
+`AUTHORIZED_LATENESS_APPLIED` means the objective late seconds and original entry/exit remain unchanged, with the current approved M06 revision linked and no unjustified-lateness effect. `EARLY_DEPARTURE_AUTHORIZED` preserves the objective early-departure interval and actual exit. `OFFICIAL_MISSION_APPLIED` records administrative status only; it does not create worked time or punches. Pending, rejected, cancelled, revoked, stale or unprovenanced revisions never justify a shift. Re-evaluations append history; reads select the latest valid persisted evaluation and its source links. Daily and weekly responses use the same server fields.

@@ -77,6 +77,11 @@ foreach ([$managerA, $managerB, $managerC, $director] as $userId) {
         $grantStmt->execute();
     }
 }
+$rulesPermission = 'checador.configuracion.incidencias_autorizacion.editar';
+$rulesGrant = $db->prepare("INSERT INTO op_rh_v2_permission_grants(permission_key,principal_type,principal_id,granted,active,reason,source_task) VALUES(?,'USER',?,1,1,'synthetic Direction-only M11 authorization rules','T11_M11_POLICY_HTTP')");
+$rulesGrant->bind_param('si', $rulesPermission, $director);
+$rulesGrant->execute();
+$rulesGrant->close();
 $grantStmt->close();
 $denyPermission = 'checador.configuracion.retardo_incidencias.editar';
 $denyStmt = $db->prepare("INSERT INTO op_rh_v2_permission_grants(permission_key,principal_type,principal_id,granted,active,reason,source_task) VALUES(?,'USER',?,0,1,'synthetic explicit permission denial','T11_M11_POLICY_HTTP')");
@@ -327,9 +332,28 @@ foreach ([['early_entry_allowed_minutes',11],['duplicate_punch_window_minutes',0
 $partial=$explicitBody;unset($partial['duplicate_punch_window_minutes']);
 $partialResponse=$request('POST',$policyUri,$partial,$tokenA,'t11-partial-j1');
 $assert($partialResponse['status']===400,'partial J1 parameter set is rejected');
-$directorBody=['workplace_id'=>$localityB,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>9,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>46,'early_entry_allowed_minutes'=>2,'duplicate_punch_window_minutes'=>4,'exit_priority_window_minutes'=>90];
+$defaultRules = [
+    ['type'=>'AUTHORIZED_LATENESS','requires_direction_approval'=>false],
+    ['type'=>'AUTHORIZED_EARLY_DEPARTURE','requires_direction_approval'=>false],
+    ['type'=>'VACATION','requires_direction_approval'=>true],
+    ['type'=>'PERMISSION','requires_direction_approval'=>true],
+    ['type'=>'DISABILITY','requires_direction_approval'=>true],
+    ['type'=>'OFFICIAL_MISSION','requires_direction_approval'=>true],
+];
+$managerRulesBody=['workplace_id'=>$localityA,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>12,'incidence_deadline_days'=>4,'possible_absence_threshold_minutes'=>55,'early_entry_allowed_minutes'=>3,'duplicate_punch_window_minutes'=>6,'exit_priority_window_minutes'=>80,'incidence_authorization_rules'=>$defaultRules];
+$managerRulesDenied=$request('POST',$policyUri,$managerRulesBody,$tokenA,'t11-manager-cannot-configure-rules');
+$assert($managerRulesDenied['status']===403 && ($managerRulesDenied['json']['error']['code']??'')==='FUNCTION_PERMISSION_DENIED','position 6 cannot configure incidence authorization rules despite M11 edit permission');
+$duplicateRules=$defaultRules;$duplicateRules[5]['type']='VACATION';
+$invalidRulesBody=$managerRulesBody;$invalidRulesBody['incidence_authorization_rules']=$duplicateRules;
+$invalidRules=$request('POST',$policyUri,$invalidRulesBody,$tokenA,'t11-invalid-duplicate-rules');
+$assert($invalidRules['status']===400 && ($invalidRules['json']['error']['code']??'')==='INVALID_INCIDENCE_AUTHORIZATION_RULES','duplicate or incomplete canonical rule set is rejected before write');
+$directorBody=['workplace_id'=>$localityB,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>9,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>46,'early_entry_allowed_minutes'=>2,'duplicate_punch_window_minutes'=>4,'exit_priority_window_minutes'=>90,'incidence_authorization_rules'=>$defaultRules];
 $directorResponse=$request('POST',$policyUri,$directorBody,$jwt($director),'t11-director-station-b');
-$assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director,'authorized Direccion actor writes a supported station using its own grant and scope');
+$assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director && ($directorResponse['json']['data']['incidence_authorization_rules']??null)===['AUTHORIZED_LATENESS'=>false,'AUTHORIZED_EARLY_DEPARTURE'=>false,'VACATION'=>true,'PERMISSION'=>true,'DISABILITY'=>true,'OFFICIAL_MISSION'=>true],'authorized Direccion actor writes versioned canonical rules using its own grant and scope');
+$directorRead=$request('GET',$policyUri.'?workplace_id='.$localityB.'&effective_date='.rawurlencode($directorBody['effective_from_local_date']),null,$jwt($director));
+$assert($directorRead['status']===200 && ($directorRead['json']['data']['policy']['incidence_authorization_rules']['OFFICIAL_MISSION']??null)===true,'configured rules are returned by effective-date policy readback');
+$auditCount=(int)$db->query("SELECT COUNT(*) total FROM op_rh_v2_m11_configuration_audit WHERE permission_key='checador.configuracion.incidencias_autorizacion.editar' AND action='INCIDENCE_RULES_VERSIONED'")->fetch_assoc()['total'];
+$assert($auditCount===1,'rule configuration is recorded in existing M11 audit table');
 require __DIR__ . '/v2_b02_late_exit_http_integration_tests.php';
 $db->close();
 

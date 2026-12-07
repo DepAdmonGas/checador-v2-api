@@ -2160,6 +2160,11 @@ class AdministrativeIncidenceV2Controller
         $canAuthorizeFalta = false;
         $humanDecisionReason = trim((string)($body['human_decision_reason'] ?? ''));
         if ($reqAuthorizeFalta) {
+            if ((int) ($auth['id_puesto'] ?? 0) !== Portal3JwtAuthHelper::DIRECCION_OPERACIONES_PUESTO_ID) {
+                $classBD->desconectarBD($conexion);
+                $this->sendJsonError('FUNCTION_PERMISSION_DENIED', 'La confirmación definitiva de FALTA está reservada a Dirección de Operaciones.', 403);
+                return;
+            }
             // Check if user has checador-v2-incidencias-autorizacion.editar = 1
             $faltaAuthz = Portal3JwtAuthHelper::authorizeModuleByKey($conexion, $auth, 'checador-v2-incidencias-autorizacion', 'editar');
             if (!$faltaAuthz['success']) {
@@ -2355,7 +2360,7 @@ class AdministrativeIncidenceV2Controller
             $actorStmt->execute();
             $actor = $actorStmt->get_result()->fetch_assoc();
             $actorStmt->close();
-            if (!$actor || (int)$actor['estatus'] !== 0 || (int)$actor['id_puesto'] < 1) throw new DomainException('ACTOR_AUTHORITY_CHANGED');
+            if (!$actor || (int)$actor['estatus'] !== 0 || (int)$actor['id_puesto'] !== Portal3JwtAuthHelper::DIRECCION_OPERACIONES_PUESTO_ID) throw new DomainException('FUNCTION_PERMISSION_DENIED');
             $freshAuth = $auth;
             $freshAuth['user_id'] = $actorId;
             $freshAuth['id_puesto'] = (int)$actor['id_puesto'];

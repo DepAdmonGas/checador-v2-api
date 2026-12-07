@@ -568,8 +568,16 @@ class AdministrativeEvaluationService {
                     } else {
                         $evalState = $incType . '_APPLIED';
                     }
-                } else if ($incType === 'AUTHORIZED_LATENESS' || $incType === 'AUTHORIZED_EARLY_DEPARTURE' || $incType === 'OFFICIAL_MISSION') {
-                    $evalState = 'NORMAL_COMPLETED';
+                } else if ($incType === 'AUTHORIZED_LATENESS') {
+                    // Persist the administrative resolution independently from
+                    // P2 factual intervals and the automatic lateness result.
+                    $evalState = 'AUTHORIZED_LATENESS_APPLIED';
+                } else if ($incType === 'AUTHORIZED_EARLY_DEPARTURE') {
+                    $evalState = 'EARLY_DEPARTURE_AUTHORIZED';
+                } else if ($incType === 'OFFICIAL_MISSION') {
+                    // A mission is administrative justification only; it does
+                    // not add worked time or create physical punches.
+                    $evalState = 'OFFICIAL_MISSION_APPLIED';
                 }
             }
             // Priority 3: No Incidences -> Check boundary & non-scheduled cases

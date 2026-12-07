@@ -9,14 +9,19 @@ final class AttendancePolicyAuthorizationService
 {
     public const READ = 'checador.configuracion.leer';
     public const EDIT = 'checador.configuracion.retardo_incidencias.editar';
+    public const INCIDENCE_RULES_EDIT = 'checador.configuracion.incidencias_autorizacion.editar';
 
     /** @return array{success:bool,code:int,status:string,error:string,authorized_workplaces?:list<int>} */
     public static function authorize($connection, array $user, string $permission): array
     {
-        if (!in_array($permission, [self::READ, self::EDIT], true)
+        if (!in_array($permission, [self::READ, self::EDIT, self::INCIDENCE_RULES_EDIT], true)
             || !self::supportsPosition((int) ($user['id_puesto'] ?? 0))
             || (int) ($user['user_id'] ?? 0) < 1) {
             return self::failure(403, 'FUNCTION_PERMISSION_DENIED', 'Permiso de configuración no disponible.');
+        }
+        if ($permission === self::INCIDENCE_RULES_EDIT
+            && (int) ($user['id_puesto'] ?? 0) !== Portal3JwtAuthHelper::DIRECCION_OPERACIONES_PUESTO_ID) {
+            return self::failure(403, 'FUNCTION_PERMISSION_DENIED', 'La configuración de autorización de incidencias está reservada a Dirección.');
         }
 
         try {

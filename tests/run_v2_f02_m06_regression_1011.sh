@@ -56,6 +56,9 @@ done
 for migration in migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql; do
   podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < "$migration" >/dev/null
 done
+for migration in migraciones/v2/2026_12_07_000001_add_incidence_authorization_policy_provenance.sql migraciones/v2/2026_12_07_000002_grant_m11_incidence_authorization_rules_direction.sql; do
+  podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < "$migration" >/dev/null
+done
 podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_05_000001_link_j1_level2_evaluation.sql
 podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1 < migraciones/v2/2026_12_04_000001_add_durable_human_falta_attribution.sql
 sed 's/`bd_admongas_v2_preprod`/`checador_batch_isolated_v1`/g' migraciones/v2/2026_10_20_000001_create_v2_access_audit_tables.sql | podman exec -i "$name" mariadb --protocol=socket --socket="$root/mysql.sock" -uroot checador_batch_isolated_v1

@@ -67,6 +67,8 @@ for migration in \
   migraciones/v2/2026_10_07_000001_create_v2_journey_pairing_tables.sql \
   migraciones/v2/2026_10_07_000002_create_v2_journey_calculation_tables.sql \
   migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql \
+  migraciones/v2/2026_12_07_000001_add_incidence_authorization_policy_provenance.sql \
+  migraciones/v2/2026_12_07_000002_grant_m11_incidence_authorization_rules_direction.sql \
   migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql \
   migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql \
   migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql \

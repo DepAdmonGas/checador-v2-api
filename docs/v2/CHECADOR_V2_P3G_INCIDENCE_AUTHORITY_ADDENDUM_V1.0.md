@@ -1,0 +1,9 @@
+# P3G — Incidence authority addendum V1.0
+
+**Status:** Owner-authorized 2026-12-07. This addendum version-resolves the frozen P3G table entries `NO_AUTHORITATIVE_SOURCE_FROZEN`; it does not alter the frozen base.
+
+The six canonical types are those in `CHECADOR_V2_M11_INCIDENCE_AUTHORIZATION_ADDENDUM_V1.0.md`. Only the policy version pinned to the M06 revision controls the authority transition. Encargado may directly create an `ACTIVE` revision for `AUTHORIZED_LATENESS` and `AUTHORIZED_EARLY_DEPARTURE` when the pinned rule is false and effective create permission, worker/locality scope, mandatory reason, actor identity, and readback are verified. The rule value is never inferred from a role label. A missing/invalid policy or rule cannot yield direct authority.
+
+For `VACATION`, `PERMISSION`, `DISABILITY`, and `OFFICIAL_MISSION`, an Encargado request remains pending; only a distinct, effectively authorized Direction actor may authorize or reject with a mandatory reason. The creator may not authorize their own request. Rejection, correction, cancellation, and revocation create append-only revisions with expected-current-revision concurrency checks; no row is deleted. Cancellation/revocation removes current justification on the next canonical reevaluation while retaining all application and evaluation history.
+
+Portal3 remains the only M06 master/revision writer. The API reads and validates its current revision and may materialize only derived per-shift application records in the canonical evaluation transaction. Its six M06 mutation POST routes remain closed. FALTA and rest-day exceptions are separate administrative mechanisms, not M06 categories. Unknown codes are rejected. Out-of-scope requests are 403; stale transitions are 409; absent policy is fail-closed; storage/readback failures roll back.

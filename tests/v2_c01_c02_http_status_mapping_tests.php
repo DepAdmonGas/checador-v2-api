@@ -23,6 +23,14 @@ $assert(is_string($journeySource)
     'C01 maps HTTP status from the helper code and preserves its semantic error code');
 $assert(is_string($journeySource) && str_contains($journeySource, "require_once dirname(__DIR__, 2) . '/BD.php';"),
     'C01 controller loads the shared API BD.php connection class');
+$assert(is_string($journeySource)
+    && str_contains($journeySource, "'administrative_evaluation' => \$administrativeEvaluation")
+    && str_contains($journeySource, "'incidence_applications' => \$incidences")
+    && str_contains($journeySource, "'authorized_lateness' => \$administrativeStatus === 'AUTHORIZED_LATENESS_APPLIED'")
+    && str_contains($journeySource, "'authorized_early_departure' => \$administrativeStatus === 'EARLY_DEPARTURE_AUTHORIZED'")
+    && str_contains($journeySource, "'seconds_lateness' => array_sum")
+    && str_contains($journeySource, "'seconds_early_departure' => array_sum"),
+    'C01 daily and range reads expose persisted administrative result, M06 links, and factual time deltas');
 $assert(is_string($incidenceSource)
     && str_contains($incidenceSource, "\$auth['code'] ?? 401")
     && str_contains($incidenceSource, "\$auth['status'] ?? 'UNAUTHORIZED'")

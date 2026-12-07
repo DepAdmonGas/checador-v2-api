@@ -104,7 +104,9 @@ if ($mode === 'setup') {
     echo "B01_FIXTURE_SETUP=PASS\n";
 } elseif ($mode === 'pre') {
     $before=(int)$db->query('SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas')->fetch_assoc()['c'];
-    $closed=b01Request(961,990101,1,'2026-11-20','b01-pre-schema-authorization',true);
+    $managerClosed=b01Request(961,990101,1,'2026-11-20','b01-pre-schema-manager-authorization',true);
+    b01Assert($managerClosed['code']===403 && ($managerClosed['body']['error']??'')==='FUNCTION_PERMISSION_DENIED','PRE_SCHEMA_MANAGER_CANNOT_CONFIRM_FALTA');
+    $closed=b01Request(962,990101,1,'2026-11-20','b01-pre-schema-authorization',true);
     b01Assert($closed['code']===503 && ($closed['body']['error']??'')==='HUMAN_FALTA_ATTRIBUTION_SCHEMA_REQUIRED','PRE_SCHEMA_HUMAN_AUTHORIZATION_CLOSED');
     $after=(int)$db->query('SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas')->fetch_assoc()['c'];
     b01Assert($before===$after,'PRE_SCHEMA_NO_UNATTRIBUTED_DECISION');
@@ -117,16 +119,18 @@ if ($mode === 'setup') {
     b01Assert((int)($historical['total']??0)>0 && (int)($historical['unattributed']??0)===(int)$historical['total'],'HISTORICAL_ROWS_REMAIN_UNATTRIBUTED_NULL');
     $rawBefore=$db->query("SELECT event_uuid,source_timestamp_raw,ocurrido_at_utc,recibido_at_utc,processing_status FROM op_rh_v2_marcaciones_crudas ORDER BY id")->fetch_all(MYSQLI_ASSOC);
     $manager=b01Request(961,990101,1,'2026-11-20','b01-manager-confirm-0001',true,'No se acreditó marcación en la jornada revisada.');
-    b01Assert($manager['code']===200 && ($manager['body']['data']['administrative_status']??'')==='FALTA','MANAGER_CONFIRMS_FALTA',json_encode($manager['body']));
-    $row=$db->query("SELECT e.*,j.id_personal AS shift_worker,j.id_estacion AS shift_station,j.fecha_jornada_local AS shift_date FROM op_rh_v2_evaluaciones_administrativas e JOIN op_rh_v2_jornadas_programadas j ON j.id=e.id_jornada_programada WHERE e.id=".(int)($manager['body']['data']['evaluation_id']??0))->fetch_assoc();
-    b01Assert($row && (int)$row['revisado_por_usuario_id']===961 && (int)$row['revisado_por_puesto_id']===6 && (int)$row['shift_worker']===990101 && (int)$row['shift_station']===1 && $row['shift_date']==='2026-11-20' && $row['estado_evaluacion']==='FALTA' && $row['estado_revision_humana']==='REVIEWED_APPROVED' && $row['motivo_revision_humana']==='No se acreditó marcación en la jornada revisada.' && preg_match('/\A[a-f0-9]{64}\z/',$row['idempotency_key_hash'])===1 && !str_contains($row['idempotency_key_hash'],'b01-manager-confirm-0001'),'DURABLE_ACTOR_POSITION_REASON_AND_CORRELATION');
-    $auditRead=b01Read(961,990101,1,'2026-11-20');$auditEval=$auditRead['body']['data']['evaluation']??[];
-    b01Assert($auditRead['code']===200 && (int)($auditEval['actor_user_id']??0)===961 && (int)($auditEval['actor_position_id']??0)===6 && ($auditEval['human_decision_reason']??'')===$row['motivo_revision_humana'] && ($auditEval['administrative_status']??'')==='FALTA','AUTHORIZED_AUDIT_READBACK_HTTP');
+    b01Assert($manager['code']===403 && ($manager['body']['error']??'')==='FUNCTION_PERMISSION_DENIED','MANAGER_CANNOT_CONFIRM_FALTA');
+    $directionDecision=b01Request(962,990101,1,'2026-11-20','b01-direction-confirm-0001',true,'No se acreditó marcación en la jornada revisada.');
+    b01Assert($directionDecision['code']===200 && ($directionDecision['body']['data']['administrative_status']??'')==='FALTA','DIRECTION_CONFIRMS_FALTA',json_encode($directionDecision['body']));
+    $row=$db->query("SELECT e.*,j.id_personal AS shift_worker,j.id_estacion AS shift_station,j.fecha_jornada_local AS shift_date FROM op_rh_v2_evaluaciones_administrativas e JOIN op_rh_v2_jornadas_programadas j ON j.id=e.id_jornada_programada WHERE e.id=".(int)($directionDecision['body']['data']['evaluation_id']??0))->fetch_assoc();
+    b01Assert($row && (int)$row['revisado_por_usuario_id']===962 && (int)$row['revisado_por_puesto_id']===13 && (int)$row['shift_worker']===990101 && (int)$row['shift_station']===1 && $row['shift_date']==='2026-11-20' && $row['estado_evaluacion']==='FALTA' && $row['estado_revision_humana']==='REVIEWED_APPROVED' && $row['motivo_revision_humana']==='No se acreditó marcación en la jornada revisada.' && preg_match('/\A[a-f0-9]{64}\z/',$row['idempotency_key_hash'])===1 && !str_contains($row['idempotency_key_hash'],'b01-direction-confirm-0001'),'DURABLE_ACTOR_POSITION_REASON_AND_CORRELATION');
+    $auditRead=b01Read(962,990101,1,'2026-11-20');$auditEval=$auditRead['body']['data']['evaluation']??[];
+    b01Assert($auditRead['code']===200 && (int)($auditEval['actor_user_id']??0)===962 && (int)($auditEval['actor_position_id']??0)===13 && ($auditEval['human_decision_reason']??'')===$row['motivo_revision_humana'] && ($auditEval['administrative_status']??'')==='FALTA','AUTHORIZED_AUDIT_READBACK_HTTP');
     $expectedUtc=$row ? (new DateTimeImmutable((string)$row['creado_at_utc'],new DateTimeZone('UTC')))->format('Y-m-d\\TH:i:s\\Z') : '';
-    b01Assert($row && $row['creado_at_utc']!==null && ($manager['body']['data']['authorized_at_utc']??'')===$expectedUtc,'DURABLE_AUTHORIZATION_TIME_IS_UTC');
-    $replay=b01Request(961,990101,1,'2026-11-20','b01-manager-confirm-0001',true,'No se acreditó marcación en la jornada revisada.');
-    b01Assert($replay['code']===200 && ($replay['body']['data']['idempotent_replay']??false)===true && (int)$replay['body']['data']['evaluation_id']===(int)$manager['body']['data']['evaluation_id'],'IDEMPOTENT_REPLAY');
-    $divergent=b01Request(961,990101,1,'2026-11-20','b01-manager-confirm-0001',true,'Motivo distinto.');
+    b01Assert($row && $row['creado_at_utc']!==null && ($directionDecision['body']['data']['authorized_at_utc']??'')===$expectedUtc,'DURABLE_AUTHORIZATION_TIME_IS_UTC');
+    $replay=b01Request(962,990101,1,'2026-11-20','b01-direction-confirm-0001',true,'No se acreditó marcación en la jornada revisada.');
+    b01Assert($replay['code']===200 && ($replay['body']['data']['idempotent_replay']??false)===true && (int)$replay['body']['data']['evaluation_id']===(int)$directionDecision['body']['data']['evaluation_id'],'IDEMPOTENT_REPLAY');
+    $divergent=b01Request(962,990101,1,'2026-11-20','b01-direction-confirm-0001',true,'Motivo distinto.');
     b01Assert($divergent['code']===409 && ($divergent['body']['error']??'')==='IDEMPOTENCY_CONFLICT','DIVERGENT_REPLAY_REJECTED');
     $director=b01Request(962,990102,1,'2026-11-21','b01-director-confirm-0001',true,'Dirección confirma tras revisar evidencia.');
     b01Assert($director['code']===200 && (int)($director['body']['data']['actor_user_id']??0)===962 && (int)($director['body']['data']['actor_position_id']??0)===13,'DIRECTION_AUTHORITY_PRESERVED');
@@ -134,11 +138,11 @@ if ($mode === 'setup') {
     b01Assert($noAcl['code']===403 && ($noAcl['body']['error']??'')==='FUNCTION_PERMISSION_DENIED','NO_ACL_DENIED');
     $outStation=b01Request(961,990106,2,'2026-11-25','b01-outstation-0001',true);
     b01Assert($outStation['code']===403 && ($outStation['body']['error']??'')==='STATION_SCOPE_DENIED','OUT_OF_STATION_DENIED');
-    $identity=b01Request(961,990104,1,'2026-11-23','b01-identity-injection-0001',true,'Motivo válido',['actor_user_id'=>962,'actor_position_id'=>13]);
+    $identity=b01Request(962,990104,1,'2026-11-23','b01-identity-injection-0001',true,'Motivo válido',['actor_user_id'=>961,'actor_position_id'=>6]);
     b01Assert($identity['code']===400 && ($identity['body']['error']??'')==='ACTOR_CONTEXT_MUST_COME_FROM_JWT','CLIENT_CANNOT_INJECT_ACTOR');
     $beforeRollback=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id FROM op_rh_v2_jornadas_programadas WHERE id_personal=990107 AND id_estacion=1 AND fecha_jornada_local='2026-11-26')")->fetch_assoc()['c'];
     $db->query("CREATE TRIGGER b01_force_attribution_rollback BEFORE INSERT ON op_rh_v2_evaluaciones_administrativas FOR EACH ROW BEGIN IF NEW.motivo_revision_humana='B01 rollback sentinel' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='B01 synthetic rollback'; END IF; END");
-    $rollback=b01Request(961,990107,1,'2026-11-26','b01-rollback-0001',true,'B01 rollback sentinel');
+    $rollback=b01Request(962,990107,1,'2026-11-26','b01-rollback-0001',true,'B01 rollback sentinel');
     $db->query('DROP TRIGGER b01_force_attribution_rollback');
     $afterRollback=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id FROM op_rh_v2_jornadas_programadas WHERE id_personal=990107 AND id_estacion=1 AND fecha_jornada_local='2026-11-26')")->fetch_assoc()['c'];
     b01Assert($rollback['code']===500 && $beforeRollback===$afterRollback,'ATTRIBUTION_FAILURE_ROLLS_BACK_EVALUATION');
@@ -147,34 +151,34 @@ if ($mode === 'setup') {
     foreach ([$base,$base . (getenv('CHECADOR_TEST_HTTP_BASE_B') ? '' : '')] as $idx=>$targetBase) {
         if ($idx===1) $targetBase=(string)getenv('CHECADOR_TEST_HTTP_BASE_B');
         $ch=curl_init($targetBase.'/portal-api-v.1.0.1/api/v2/administrative-evaluations/evaluate');
-        curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_HTTPHEADER=>['Content-Type: application/json','Authorization: Bearer '.b01Jwt(961,$secret),'Idempotency-Key: '.$key],CURLOPT_POSTFIELDS=>$body,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>30]);
+        curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_HTTPHEADER=>['Content-Type: application/json','Authorization: Bearer '.b01Jwt(962,$secret),'Idempotency-Key: '.$key],CURLOPT_POSTFIELDS=>$body,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>30]);
         $handles[]=$ch;
     }
     $mh=curl_multi_init(); foreach($handles as $ch) curl_multi_add_handle($mh,$ch); do {$mrc=curl_multi_exec($mh,$active); if($active) curl_multi_select($mh,.5);} while($active && $mrc===CURLM_OK);
     $responses=[]; foreach($handles as $ch){$responses[]=['code'=>(int)curl_getinfo($ch,CURLINFO_RESPONSE_CODE),'body'=>json_decode((string)curl_multi_getcontent($ch),true)];curl_multi_remove_handle($mh,$ch);curl_close($ch);} curl_multi_close($mh);
-    $concurrentRows=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE idempotency_key_hash='".hash('sha256',"b01-human-falta-v1\0".'961'."\0".$key)."'")->fetch_assoc()['c'];
+    $concurrentRows=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE idempotency_key_hash='".hash('sha256',"b01-human-falta-v1\0".'962'."\0".$key)."'")->fetch_assoc()['c'];
     b01Assert(count($responses)===2 && $responses[0]['code']===200 && $responses[1]['code']===200 && $concurrentRows===1,'CONCURRENT_SAME_KEY_SINGLE_DECISION',json_encode(array_column($responses,'code')));
     $concurrentIds=array_map(static fn($r)=>(int)($r['body']['data']['evaluation_id']??0),$responses);
     b01Assert($concurrentIds[0]>0 && $concurrentIds[0]===$concurrentIds[1],'CONCURRENT_REPLAY_SAME_EVALUATION');
-    $humanId=(int)$manager['body']['data']['evaluation_id']; $humanCount=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id_jornada_programada FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId)")->fetch_assoc()['c'];
+    $humanId=(int)$directionDecision['body']['data']['evaluation_id']; $humanCount=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id_jornada_programada FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId)")->fetch_assoc()['c'];
     $reeval=(new \modelo\v2\journey\AdministrativeEvaluationService($db))->evaluateCalculationRevision((int)$row['id_calculo_jornada'],['batch_reconciliation'=>true]);
     $humanAfter=$db->query("SELECT id,estado_evaluacion,estado_revision_humana,revisado_por_usuario_id,revision_numero FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId")->fetch_assoc();
     $humanCountAfter=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id_jornada_programada FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId)")->fetch_assoc()['c'];
-    b01Assert(($reeval['human_decision_preserved']??false)===true && $humanAfter && $humanAfter['estado_evaluacion']==='FALTA' && $humanAfter['estado_revision_humana']==='REVIEWED_APPROVED' && (int)$humanAfter['revisado_por_usuario_id']===961 && $humanCount===$humanCountAfter,'HUMAN_DECISION_PRESERVED_ON_REEVALUATION');
+    b01Assert(($reeval['human_decision_preserved']??false)===true && $humanAfter && $humanAfter['estado_evaluacion']==='FALTA' && $humanAfter['estado_revision_humana']==='REVIEWED_APPROVED' && (int)$humanAfter['revisado_por_usuario_id']===962 && $humanCount===$humanCountAfter,'HUMAN_DECISION_PRESERVED_ON_REEVALUATION');
     $auto=new \modelo\v2\journey\AdministrativeEvaluationService($db);
     $autoResult=$auto->evaluateShiftAdministration(990104,1,'2026-11-23',['enforce_p3g_human_falta_gate'=>false]);
     b01Assert(($autoResult['estado_evaluacion']??'')!=='FALTA' && ($autoResult['estado_revision_humana']??'')!=='REVIEWED_APPROVED','AUTOMATIC_PROCESSOR_CANNOT_CONFIRM_FALTA');
     $rawAfter=$db->query("SELECT event_uuid,source_timestamp_raw,ocurrido_at_utc,recibido_at_utc,processing_status FROM op_rh_v2_marcaciones_crudas ORDER BY id")->fetch_all(MYSQLI_ASSOC);
     b01Assert($rawBefore===$rawAfter && count($rawAfter)===1,'RAW_PUNCHES_UNCHANGED');
-    $db->query('UPDATE tb_usuarios SET id_puesto=3 WHERE id=961');
-    $positionSnapshot=(int)$db->query("SELECT revisado_por_puesto_id FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId")->fetch_assoc()['revisado_por_puesto_id'];
-    b01Assert($positionSnapshot===6,'POSITION_SNAPSHOT_SURVIVES_CURRENT_ROLE_CHANGE');
     $unknown=b01Request(999999,990108,1,'2026-11-27','b01-unknown-actor-0001',true);
     b01Assert($unknown['code']===401 && ($unknown['body']['error']??'')==='UNAUTHORIZED','UNRESOLVED_INSTITUTIONAL_IDENTITY_REJECTED');
     $ineligibleBefore=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id FROM op_rh_v2_jornadas_programadas WHERE id_personal=990109 AND id_estacion=1 AND fecha_jornada_local='2026-11-28')")->fetch_assoc()['c'];
-    $ineligible=b01Request(961,990109,1,'2026-11-28','b01-incomplete-evidence-0001',true,'No se confirma con sincronización incompleta.');
+    $ineligible=b01Request(962,990109,1,'2026-11-28','b01-incomplete-evidence-0001',true,'No se confirma con sincronización incompleta.');
     $ineligibleAfter=(int)$db->query("SELECT COUNT(*) c FROM op_rh_v2_evaluaciones_administrativas WHERE id_jornada_programada=(SELECT id FROM op_rh_v2_jornadas_programadas WHERE id_personal=990109 AND id_estacion=1 AND fecha_jornada_local='2026-11-28')")->fetch_assoc()['c'];
     b01Assert($ineligible['code']===409 && ($ineligible['body']['error']??'')==='HUMAN_FALTA_NOT_ELIGIBLE' && $ineligibleBefore===$ineligibleAfter,'INCOMPLETE_LEVEL2_DENIED_WITHOUT_PARTIAL_DECISION');
+    $db->query('UPDATE tb_usuarios SET id_puesto=3 WHERE id=962');
+    $positionSnapshot=(int)$db->query("SELECT revisado_por_puesto_id FROM op_rh_v2_evaluaciones_administrativas WHERE id=$humanId")->fetch_assoc()['revisado_por_puesto_id'];
+    b01Assert($positionSnapshot===13,'POSITION_SNAPSHOT_SURVIVES_CURRENT_ROLE_CHANGE');
 } else {
     fwrite(STDERR,"Usage: php tests/v2_b01_durable_falta_http_tests.php setup|pre|post\n"); exit(2);
 }
