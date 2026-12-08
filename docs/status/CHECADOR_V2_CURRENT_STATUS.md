@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: f54b410ca21f6fe34091a00390bf62fcb2e4a0b07b68ccbd2938761540062cd8
-DELIVERY_ROADMAP_SHA256: 80efeb77208b1738339a77fd48469ba5b433ed5033b4ffe087cb278470a7ad2f
+ACTIVITY_LEDGER_SHA256: 781cb50a14602ca38c36fdb8dd812c12de00b0d1d6a040aaa5ef5fe5e7dd1127
+DELIVERY_ROADMAP_SHA256: 8e72d334c2ca6259b722d37d82e02ce0662c92ae7a41b63cef4d1dabf2add784
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -25,7 +25,7 @@ INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
 INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_PUBLISHED_REMOTE_VERIFIED
 INDEPENDENT_EVOLUTION_LINE_JL05: IMPLEMENTED_ISOLATED_TESTS_PASS_97_ASSERTIONS_45_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
 INDEPENDENT_EVOLUTION_LINE_JL02: IMPLEMENTED_ISOLATED_TESTS_PASS_53_ASSERTIONS_28_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
-INDEPENDENT_EVOLUTION_LINE_JL03: IMPLEMENTED_ISOLATED_TESTS_PASS_36_ASSERTIONS_32_CASES_NOT_PUBLISHED_NOT_INTEGRATED
+INDEPENDENT_EVOLUTION_LINE_JL03: IMPLEMENTED_ISOLATED_TESTS_PASS_36_ASSERTIONS_32_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -351,3 +351,12 @@ The isolated pure service assesses explicit schedule snapshots using integer sec
 Architecture Freeze V1.0 remains byte-identical at SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`, with global `IMPLEMENTATION_AUTHORIZED: NO`. No operational files, JL01/JL02/JL04/JL05 files, database, real data, runtime, commit, push, merge, or deployment were changed or used.
 
 Pending labor-counsel and source-authority decisions in the JL03 contract remain unresolved and unimplemented. No operational milestone is changed or closed. Operational integration and publication remain unauthorized.
+
+
+### 8.14. JL03 technical closure and branch publication (2026-12-07)
+
+The owner authorized commit and push exclusively for the four JL03 files and four canonical tracking documents. The previously validated service and test hashes matched exactly; the 32-case / 36-assertion suite was not rerun. `git diff --check` passed.
+
+Component commit `e8a244e45b5dc1b1242f51048d7915a9f6d20b71` was pushed only to `origin/feature/jl03-scheduled-working-time-assessment`. The remote reference returned the same SHA. This publication is isolated; no merge, deployment, runtime invocation, or operational integration occurred.
+
+Architecture Freeze V1.0 remains unchanged at SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`, and global `IMPLEMENTATION_AUTHORIZED: NO` remains in force for operational work. JL01/JL02/JL04/JL05 and operational files remain unchanged. Pending legal and source decisions remain unimplemented.

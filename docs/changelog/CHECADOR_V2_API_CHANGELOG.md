@@ -1699,3 +1699,10 @@
 - **Servicio:** Comparación técnica pura/determinista de snapshots programados explícitos, con segundos enteros, procedencia por persona/localidad/estación física, estados desconocidos/incompletos/conflictivos, revisiones históricas separadas, protección contra duplicidades y detección de solapamientos. No declara asistencia, tiempo trabajado, horas extra, pago, cobertura ni cumplimiento.
 - **Validación:** 36 aserciones en 32 casos PASS; PHP lint PASS; `git diff --check` PASS.
 - **Pendientes:** Interpretaciones legales y autoridad/completitud de fuentes enumeradas en contrato JL03 permanecen pendientes y no implementadas. No DB/migraciones, datos reales, adaptadores, runtime, integración operativa, commit, push, merge o despliegue. Freeze intacto y autorización global NO.
+
+
+## 2026-12-07 — JL03 technical closure and scoped publication
+- **Actividad:** El propietario autorizó commit y push exclusivamente de los cuatro archivos JL03 y los cuatro documentos de trazabilidad; registro canónico en Activity Ledger Entry 092.
+- **Candidato:** Los SHA-256 del servicio (`fdbe17b0b6a3e1568dca6d23ef11247de1c0d1484701697e07657d74d22198a3`) y pruebas (`56a9ebface975b91820cddf91d90400191921b8647bffcfb5835b19108e6de6b`) coinciden con el validado (36 aserciones / 32 casos); no se repitieron las pruebas. `git diff --check` PASS.
+- **Publicación:** Commit JL03 `e8a244e45b5dc1b1242f51048d7915a9f6d20b71` enviado exclusivamente a `origin/feature/jl03-scheduled-working-time-assessment`; `git ls-remote` confirmó el mismo SHA.
+- **Límites:** Freeze intacto y global `IMPLEMENTATION_AUTHORIZED: NO`; sin merge, despliegue, integración operativa, DB, adaptadores ni resolución de cuestiones legales pendientes.

@@ -1438,3 +1438,17 @@
 - **VALIDATION:** JL03 suite PASS (36 assertions / 32 cases); PHP lint PASS for service/tests; `git diff --check` PASS.
 - **GOVERNANCE:** Architecture Freeze SHA-256 remains `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global `IMPLEMENTATION_AUTHORIZED: NO` unchanged. JL01/JL02/JL04/JL05 and operational files are outside the change scope.
 - **PENDING:** Legal treatment of weekly anchor/cross-year weeks, overnight attribution, contractual interpretation and rest/break classification; approved source completeness/export semantics for unmaterialized schedules; contractual-data authority/precedence; employer identity; operational caller/adapter and integration approval remain unresolved and unimplemented. No operational activity is closed.
+
+
+### Entry 092
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_SCHEDULED_WORKING_TIME_ASSESSMENT_JL03_CLOSURE_AND_PUBLICATION
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL03 evolution line)
+- **TYPE:** OWNER_APPROVED_TECHNICAL_CLOSURE_AND_SCOPED_PUBLICATION
+- **STATUS:** IMPLEMENTED; TESTS_PASS; COMMITTED_AND_PUBLISHED; REMOTE_SHA_VERIFIED; NOT_OPERATIONALLY_INTEGRATED
+- **APPROVAL:** Owner authorized commit and push exclusively for the four JL03 artifacts and four canonical tracking documents, on `feature/jl03-scheduled-working-time-assessment`, based on `5a487143e310e7b35d0a1754e648b0b413a2814f`.
+- **CANDIDATE / TESTS:** Service SHA-256 `fdbe17b0b6a3e1568dca6d23ef11247de1c0d1484701697e07657d74d22198a3` and test SHA-256 `56a9ebface975b91820cddf91d90400191921b8647bffcfb5835b19108e6de6b` matched the validated 36-assertion / 32-case candidate; tests were not rerun. `git diff --check` passed.
+- **FILES / COMPONENT COMMIT:** Exactly the four JL03 artifacts and four tracking documents were included in component commit `e8a244e45b5dc1b1242f51048d7915a9f6d20b71`.
+- **PUBLICATION:** Pushed only to `origin/feature/jl03-scheduled-working-time-assessment`. `git ls-remote` returned `e8a244e45b5dc1b1242f51048d7915a9f6d20b71`, matching local HEAD at publication verification. Canonical publication trace is recorded in the documentation follow-up.
+- **GOVERNANCE:** Architecture Freeze SHA-256 remains `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global `IMPLEMENTATION_AUTHORIZED: NO` unchanged. JL01/JL02/JL04/JL05 and operational files remain unchanged. No merge, deployment, runtime integration, DB, real data, or adapters.
+- **LIMITS:** Legal and source-authority decisions listed in JL03 contract remain pending and unimplemented. No operational milestone is closed; operational integration remains unauthorized.
