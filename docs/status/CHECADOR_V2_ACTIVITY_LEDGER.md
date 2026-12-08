@@ -1394,3 +1394,30 @@
 - **COMMIT / PUSH:** Component commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18`; pushed only to `origin/feature/jl05-overtime-assessment`. `git ls-remote` returned the same SHA. A documentation-only follow-up commit records this publication; no merge or deployment.
 - **TRACEABILITY:** This closure record and the Current Status, Delivery Roadmap, and API Changelog updates are limited to JL05 authorization, validation, commit, and publication. Global Freeze authorization and operational V2.7 status are unchanged.
 - **FINAL LIMITS:** JL05 remains an isolated component. No runtime invocation, operational integration, payroll calculation, legal classification, merge, or deployment is authorized.
+
+### Entry 089
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_CONTRACTUAL_WORKING_TIME_JL02_IMPLEMENTATION
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL02 evolution line)
+- **TYPE:** OWNER_APPROVED_SCOPED_COMPANION_AUTHORIZATION_AND_ISOLATED_IMPLEMENTATION
+- **STATUS:** IMPLEMENTED; FOCUSED_TESTS_PASS; NOT_OPERATIONALLY_INTEGRATED
+- **APPROVAL:** Owner expressly approved the verbatim §4 authorization in `docs/v2/JL02_CONTRACTUAL_WORKING_TIME_AUTHORIZATION_ADDENDUM_V1.0.md` on 2026-12-07. At approval, contract SHA-256 was `33b58c3e2f73888dbbc06532d9f91e691d43fcc9acbbcca2760e6170ea0cc4f0` and authorization text source addendum SHA-256 was `685a9863340bd167298c4d2ef553eaf852a3c4b6ac7ec8eb1232e8d3e41863a0`. The approved text was checked against implementation instructions; no incompatible condition was found.
+- **BASE / ISOLATION:** `657bb151cc4a0142a38d99c1914baa8d41c302ee`; branch `feature/jl02-contractual-working-time`; worktree `/tmp/checador-v2-api-jl02`.
+- **SCOPE:** Only JL02 contract/addendum, pure deterministic `LaborContractualWorkingTimeService`, isolated synthetic-snapshot tests, and the four canonic tracking documents. No DB, real personal/contract data, salaries, payroll, runtime invocation, adapter, or operational integration.
+- **BEHAVIOR:** Seconds-integer snapshots; per-worker/employment-relation resolution; verified/unknown/incomplete/conflicted states; half-open effective validity; recorded-time cutoffs; overlap detection; duplicate replay protection; history/provenance fingerprints; no defaults from schedules, station, position, employer, M11 or statutory maxima.
+- **FILES / SHA-256:** Contract `199d0c4ea3ecc2e959294d313c0310c2807a257453fdb444b9ffc0e3a3ae45dc`; addendum `33870f107347e2c33413ba111cd487a83961360e0258ce15ef07f222071b66b5`; service `d0795290bc8ddf16878871a4da1e7df2d7b2d9acb61ab4656e26104b8b76679b`; tests `5315f5df43635e5557b67970f31b23fa22cd69886fa0487ea58d5b1972ec13ee`.
+- **VALIDATION:** PHP lint PASS; JL02 suite PASS (53 assertions / 28 cases: all 24 proposed matrix cases plus 4 integrity cases); `git diff --check` and untracked-file whitespace checks PASS.
+- **GOVERNANCE:** Freeze SHA-256 remains `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global `IMPLEMENTATION_AUTHORIZED: NO` unchanged. JL01/JL04/JL05 and operational files remain untouched. No commit, push, merge or deployment.
+- **PENDING:** Institutional source/authority, employer identity, precedence between individual/collective records, retroactive changes, weekly distributions/rest interpretation, and labor-counsel decisions enumerated in the JL02 contract remain unresolved and unimplemented.
+
+### Entry 090
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_CONTRACTUAL_WORKING_TIME_JL02_CLOSURE_AND_PUBLICATION
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL02 evolution line)
+- **TYPE:** OWNER_APPROVED_TECHNICAL_CLOSURE_AND_BRANCH_ONLY_PUBLICATION
+- **STATUS:** CLOSURE_APPROVED; CANDIDATE_VERIFIED; PUBLICATION_IN_PROGRESS; NOT_OPERATIONALLY_INTEGRATED
+- **APPROVAL:** Owner approved technical closure and commit/push exclusively to `feature/jl02-contractual-working-time` in `/tmp/checador-v2-api-jl02`, from base `657bb151cc4a0142a38d99c1914baa8d41c302ee`.
+- **CANDIDATE:** Service SHA-256 `d0795290bc8ddf16878871a4da1e7df2d7b2d9acb61ab4656e26104b8b76679b`; tests SHA-256 `5315f5df43635e5557b67970f31b23fa22cd69886fa0487ea58d5b1972ec13ee`; both match the candidate validated with 53 assertions / 28 cases. Full tests were not rerun.
+- **ALLOWLIST:** The four JL02 artifacts plus Activity Ledger, Current Status, Delivery Roadmap, and API Changelog only. JL01/JL04/JL05, Architecture Freeze and operational files are excluded.
+- **PREPUBLICATION:** `git diff --check` PASS; Freeze SHA-256 reverified; protected module diffs empty. Commit/push and remote synchronization will be recorded after execution.
+- **LIMITS:** No merge, deployment, runtime invocation, operational integration, DB/data access, migration, payroll, legal conclusion or JL03 work.

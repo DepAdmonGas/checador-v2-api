@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: 42481aee7a0c4da7b466a97e015f86f8ff8b64992b81864d66df938cc58c3157
-DELIVERY_ROADMAP_SHA256: 4abc2b9723588fc19b52e97891d30bba11206e49bd2db80ad42eabb230f1ea74
+ACTIVITY_LEDGER_SHA256: ae1d641c96465898238a82e26cb3c453a33648b8ac6aaf8d11a4216b9bc431a7
+DELIVERY_ROADMAP_SHA256: 0e840d3bf0586e456124151b22f6a52d295ea3c11b2af1c6843752e9fc8a20d7
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -24,6 +24,7 @@ CURRENT_ACTIVE_MILESTONE: V2.7_PREPRODUCTION_HARDENING_AND_CUTOVER_READINESS
 INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
 INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_PUBLISHED_REMOTE_VERIFIED
 INDEPENDENT_EVOLUTION_LINE_JL05: IMPLEMENTED_ISOLATED_TESTS_PASS_97_ASSERTIONS_45_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
+INDEPENDENT_EVOLUTION_LINE_JL02: IMPLEMENTED_ISOLATED_TESTS_PASS_53_ASSERTIONS_28_CASES_CLOSURE_APPROVED_PUBLICATION_IN_PROGRESS_NOT_INTEGRATED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -35,7 +36,7 @@ If `DOCUMENTATION_CONTEXT_LOADED` is not `YES` or `TASK_CONSISTENT_WITH_CURRENT_
 
 If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source code without explicit project-owner authorization to reopen Lector development.
 
-`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means the independent JL01/JL04 lines and JL05 are represented in this status; each implementation scope requires its own companion authorization. JL05 has a scoped authorization only for its allowlisted files and isolated tests; it is not a blanket implementation authorization. V2.7 remains the active milestone for the operational Checador line.
+`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means independent JL01/JL02/JL04/JL05 lines are represented here; each implementation scope requires its own companion authorization. Their scoped approvals do not grant blanket implementation authorization. V2.7 remains the active milestone for the operational Checador line.
 
 ---
 
@@ -91,6 +92,14 @@ If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source 
 - **Dependencies:** JL01/JL04/J2 snapshots are proposed as read-only inputs under any later approved caller. JL02 contract interface and a dedicated overtime-authorization source are not implemented or assumed. M11 does not configure overtime.
 - **Pending:** Labor-counsel interpretations and enterprise decisions remain listed in the JL05 contract. No payment/compliance conclusion or operational integration is authorized. No merge or deployment is authorized.
 - **Schedule:** No dates are assigned; current operational V2.7 milestone remains unchanged.
+
+### Independent Evolution Line — ADMON GAS Contractual Working Time (JL02)
+
+- **Status (2026-12-07):** Owner approved the exact scoped implementation authorization in Entry 089 and technical closure/branch-only publication in Entry 090. The previously validated candidate hashes match (53 assertions / 28 cases); publication is in progress. No runtime use or operational integration.
+- **Scope:** Contract snapshot resolver in integer seconds with explicit effective/recorded history, source provenance, unknown/partial/conflicted states, overlap detection, deduplication and deterministic fingerprint. Only the four JL02 files in its addendum are authorized, plus required tracking documents.
+- **Source state:** No approved institutional contractual-data source or verified legal-employer source was identified during static review. Schedules and M11 are not fallbacks.
+- **Pending:** Source authority, employer/relationship identity, precedence of documents, retroactive changes, distribution/rest semantics and legal interpretation remain open. No database access, real personal data, salaries, payroll, adapters, deployment or merge.
+- **Operational milestone:** V2.7 remains unchanged and active; JL02 closes no operational activity.
 
 ### Operational Architecture Principles:
 1. **Lector Autonomy:** Portal3 is NOT required for physical Lector runtime operations. Lector has its own operational login (`GET /acceso-empresa`), maintains its own active station session, and operates independently.

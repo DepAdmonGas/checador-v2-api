@@ -145,3 +145,14 @@ To resolve the naming collision between early product roadmaps and technical dep
 - **Pending:** Labor counsel interpretations, including STPS registration scope/exceptions, contractual limits, workweek/overnight/cross-year attribution, rest/holiday treatment, employer aggregation, and legal/payment classification. Product decisions about administrative authorization source remain open.
 - **Schedule:** No dates assigned; existing operational milestone dates and statuses are unchanged.
 - **Next gate:** Any operational integration requires its own contract and authorization. Operational integration remains separately unauthorized.
+
+## 8. INDEPENDENT EVOLUTION LINE — ADMON GAS CONTRACTUAL WORKING TIME (JL02)
+
+- **Activity:** JL02 — `LaborContractualWorkingTimeService`.
+- **Relationship to operational track:** Independent labor-data contract line; no change to active V2.7 milestone or operational authorization.
+- **Status as of 2026-12-07:** Owner approved the JL02 contract and literal scoped authorization in Entry 089, then approved technical closure and branch-only publication in Entry 090. The previously validated candidate matches (53 assertions / 28 cases); publication is in progress. Not integrated.
+- **Scope:** Pure snapshot resolution with integer seconds, verified/unknown/partial/conflicted states, effective/recorded history, source trace, overlap/deduplication safeguards. No database, real data, document ingestion, adapters or runtime consumer.
+- **Source findings:** No approved institutional individual-contract or legal-employer source was found in the static repository audit. Existing weekly schedules and M11 are not contractual-condition sources.
+- **Pending:** Institutional source authority; relation/employer identity; document precedence; variable distributions, rests and retroactive effects; labor-counsel interpretations. JL03 interface is undefined and was not invented.
+- **Schedule:** No dates or changes assigned to operational milestones.
+- **Next gate:** Verify the remote branch SHA and record publication. Any operational reader/integration or data-source adapter needs separate contract and authorization.

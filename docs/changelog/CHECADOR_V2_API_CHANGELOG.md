@@ -1667,6 +1667,19 @@
 - **Alcance documental:** Cuatro archivos JL05 y solo cuatro documentos de trazabilidad autorizados. `git diff --check` PASS; Freeze conserva el SHA-256 aprobado.
 - **Publicación:** Commit `eeb11aafe6a50a8c431b79e1422b5e7ddcbf8d18` enviado exclusivamente a `origin/feature/jl05-overtime-assessment`; la referencia remota devolvió el mismo SHA. El ledger, status, roadmap y changelog se actualizan en un commit documental separado.
 - **Límites:** Sin cambio de JL01/JL04, archivos operativos, reglas jurídicas pendientes, cálculo de nómina o integración. Sin merge ni despliegue.
+
+## 2026-12-07 — JL02 contractual working-time isolated implementation
+- **Actividad:** JL02 — contrato individual de jornada. El propietario aprobó el contrato conceptual y el texto literal §4 del addendum complementario; autorización registrada en Activity Ledger Entry 089.
+- **Archivos JL02:** contrato y addendum de autorización, `modelo/v2/labor/LaborContractualWorkingTimeService.php`, y `tests/v2_labor_contractual_working_time_tests.php`.
+- **Servicio:** resolución pura/determinista de snapshots explícitos; segundos enteros; vigencia efectiva semiabierta y corte de conocimiento registrado; estados de fuente/jornada; empleador desconocido; distribución/descansos explícitos; conflictos de vigencia, duplicados, historial e idempotencia. No deriva contrato de horarios o límites legales.
+- **Validación:** 53 aserciones en 28 casos PASS (24 casos de matriz + 4 de integridad); PHP lint y `git diff --check` PASS.
+- **Impacto y límites:** Sin DB, datos personales/documentos reales, salarios, nómina, migraciones, adapter, runtime, JL01/JL04/JL05, API operativo, Portal3, Lector, M11, J1/J2, merge, push o despliegue. Architecture Freeze sin cambios; autorización global permanece NO. Interpretaciones y fuente institucional pendientes.
+
+## 2026-12-07 — JL02 technical closure and scoped publication approval
+- **Actividad:** El propietario aprobó cierre técnico, commit y push exclusivamente a `feature/jl02-contractual-working-time`; registro en Activity Ledger Entry 090.
+- **Candidato:** Los SHA-256 del servicio (`d0795290bc8ddf16878871a4da1e7df2d7b2d9acb61ab4656e26104b8b76679b`) y pruebas (`5315f5df43635e5557b67970f31b23fa22cd69886fa0487ea58d5b1972ec13ee`) coinciden con el validado (53 aserciones / 28 casos); no se repitió la suite.
+- **Prepublicación:** Diff limitado a cuatro archivos JL02 y cuatro documentos de trazabilidad; `git diff --check` PASS. Freeze, JL01, JL04, JL05 y archivos operativos sin cambios. Publicación remota pendiente de ejecución/verificación.
+- **Límites:** No merge, Plesk, integración operativa, acceso a DB/datos reales, salarios, nómina, JL03 o interpretaciones jurídicas pendientes.
 # 2026-12-07 — JL01 independent labor working-time policy
 
 ### Entry 081
