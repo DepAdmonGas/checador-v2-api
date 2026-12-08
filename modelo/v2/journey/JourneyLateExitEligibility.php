@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/../WorkplacePhysicalStationResolver.php';
+
 /** Read-only proof of the narrowly authorized late-exit exception. */
 final class JourneyLateExitEligibility
 {
@@ -93,13 +95,22 @@ final class JourneyLateExitEligibility
                     WHERE a.id_marcacion_cruda=m.id
                       AND p.id_jornada_programada<>? AND $activeClaim
                   )
-                ORDER BY m.ocurrido_at_utc,m.id LIMIT 2");
+                ORDER BY m.ocurrido_at_utc,m.id LIMIT 32");
         if (!$stmt) throw new RuntimeException('LATE_EXIT_PUNCH_READ_FAILED');
         try {
             $stmt->bind_param('isii', $worker, $regularEndUtc, $openShiftId, $openShiftId);
             if (!$stmt->execute() || !($res=$stmt->get_result())) throw new RuntimeException('LATE_EXIT_PUNCH_READ_FAILED');
             $rows=$res->fetch_all(MYSQLI_ASSOC);
         } finally { $stmt->close(); }
+        $candidateLimitReached=count($rows)===32;
+        // A late-exit exception cannot take a punch that falls inside another
+        // persisted scheduled segment for this worker. That interval is
+        // stronger evidence of a competing journey than the old open segment.
+        // Excluding it lets the normal candidate journey evaluate it, while
+        // the shared preflight still fails closed if that journey is ambiguous.
+        $rows = array_values(array_filter($rows, static fn(array $row): bool =>
+            !self::isEntryForOtherScheduledShift($db, $worker, $station, $openShiftId, (string)$row['ocurrido_at_utc'])
+        ));
         foreach ($rows as $row) {
             if ((int)($row['id_estacion_resuelta'] ?? 0) !== $station
                 || ($row['processing_status'] ?? '') !== 'RECEIVED'
@@ -111,7 +122,7 @@ final class JourneyLateExitEligibility
         // next-shift entry or another segment's punch. The exception is
         // intentionally single-event; duplicates remain immutable and require
         // the ordinary ambiguity/review path.
-        if (count($rows) > 1) return ['events'=>[], 'conflict'=>true, 'upper_utc'=>null];
+        if (count($rows) > 1 || $candidateLimitReached) return ['events'=>[], 'conflict'=>true, 'upper_utc'=>null];
         return ['events'=>$rows, 'conflict'=>false,
             'upper_utc'=>$rows ? (string)$rows[count($rows)-1]['ocurrido_at_utc'] : null];
     }
@@ -170,6 +181,12 @@ final class JourneyLateExitEligibility
             $ordinaryEnd=$endAt->modify('+4 hours')->format('Y-m-d H:i:s');
             if (($row['exit_at']??null)===null) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
             if ((string)$row['exit_at']<=$ordinaryEnd) continue;
+            // A stored late-exit association may be an earlier false claim.
+            // Do not let it extend this journey's evaluation window when the
+            // same immutable event is within another persisted scheduled
+            // segment. The append-only writer will then create a corrective
+            // J1/J2 revision and leave the prior revision as history.
+            if (self::isEntryForOtherScheduledShift($db, $worker, $physicalStation, (int)$row['shift_id'], (string)$row['exit_at'])) continue;
             if (($row['entry_at']??null)===null || (string)$row['entry_at']>(string)$row['exit_at']
                 || !is_string($row['entry_uuid']??null) || $row['entry_uuid']===''
                 || !is_string($row['exit_uuid']??null) || $row['exit_uuid']===''
@@ -190,5 +207,67 @@ final class JourneyLateExitEligibility
         if (count($late)>1) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
         if (!$late) return ['events'=>[],'conflict'=>false,'upper_utc'=>null,'ordinal'=>null];
         return ['events'=>[$late[0]['event']],'conflict'=>false,'upper_utc'=>$late[0]['event']['ocurrido_at_utc'],'ordinal'=>$late[0]['ordinal']];
+    }
+
+    /** Whether a punch lies in another persisted shift's possible entry span. */
+    private static function isEntryForOtherScheduledShift(mysqli $db, int $worker, int $physicalStation, int $currentShiftId, string $punchAtUtc): bool
+    {
+        if (!preg_match('/\\A\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\z/D', $punchAtUtc)) {
+            throw new InvalidArgumentException('LATE_EXIT_INVALID_PUNCH_TIME');
+        }
+        $stmt = $db->prepare("SELECT id,id_estacion,fecha_jornada_local,payload_segmentos_json
+            FROM op_rh_v2_jornadas_programadas
+            WHERE id_personal=? AND tipo_jornada='SCHEDULED' AND id<>?
+              AND scheduled_start_utc<=DATE_ADD(?,INTERVAL 10 MINUTE)
+              AND scheduled_end_utc>=?
+            ORDER BY scheduled_start_utc,id");
+        if (!$stmt) throw new RuntimeException('LATE_EXIT_SCHEDULE_READ_FAILED');
+        try {
+            $stmt->bind_param('iiss', $worker, $currentShiftId, $punchAtUtc, $punchAtUtc);
+            if (!$stmt->execute() || !($result=$stmt->get_result())) throw new RuntimeException('LATE_EXIT_SCHEDULE_READ_FAILED');
+            $shifts=$result->fetch_all(MYSQLI_ASSOC);
+        } finally { $stmt->close(); }
+
+        $utc = new DateTimeZone('UTC');
+        foreach ($shifts as $shift) {
+            $segments=json_decode((string)($shift['payload_segmentos_json']??''),true);
+            if (!is_array($segments) || !$segments) return true; // fail closed on a candidate interval with unknown segment scope
+            $earlyEntryMinutes=self::effectiveEarlyEntryMinutes($db,(int)$shift['id_estacion'],(string)$shift['fecha_jornada_local']);
+            $candidate=false;
+            foreach ($segments as $segment) {
+                if (!is_array($segment)) continue;
+                $start=(string)($segment['scheduled_start_utc']??'');
+                $end=(string)($segment['scheduled_end_utc']??'');
+                $startAt=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$start,$utc);
+                $endAt=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$end,$utc);
+                if (!$startAt || !$endAt || $startAt->format('Y-m-d H:i:s')!==$start || $endAt->format('Y-m-d H:i:s')!==$end || $endAt<=$startAt) return true;
+                $earliest=$startAt->modify('-'.$earlyEntryMinutes.' minutes')->format('Y-m-d H:i:s');
+                if ($punchAtUtc >= $earliest && $punchAtUtc <= $end) { $candidate=true; break; }
+            }
+            if (!$candidate) continue;
+            $otherPhysical=WorkplacePhysicalStationResolver::resolve($db,(int)$shift['id_estacion']);
+            if ($otherPhysical===null) return true;
+            if ($otherPhysical===$physicalStation) return true;
+        }
+        return false;
+    }
+
+    /** Resolve the neighboring shift's effective M11 entry edge without guessing. */
+    private static function effectiveEarlyEntryMinutes(mysqli $db, int $workplace, string $date): int
+    {
+        $stmt=$db->prepare('SELECT early_entry_allowed_minutes FROM op_rh_v2_attendance_policy_versions WHERE workplace_id=? AND effective_from_local_date<=? ORDER BY effective_from_local_date DESC,policy_version DESC LIMIT 1');
+        if (!$stmt) throw new RuntimeException('LATE_EXIT_POLICY_READ_FAILED');
+        try {
+            $stmt->bind_param('is',$workplace,$date);
+            if (!$stmt->execute()||!($result=$stmt->get_result())) throw new RuntimeException('LATE_EXIT_POLICY_READ_FAILED');
+            $row=$result->fetch_assoc();
+        } finally { $stmt->close(); }
+        // A legacy row without the complete V1.1 policy is not evidence that
+        // early entry is forbidden. Keep the contract's bounded 0-10 minute
+        // possibility so the late-exit exception remains fail-closed.
+        if (!$row || $row['early_entry_allowed_minutes']===null) return 10;
+        $minutes=filter_var($row['early_entry_allowed_minutes'],FILTER_VALIDATE_INT);
+        if (!is_int($minutes)||$minutes<0||$minutes>10) throw new RuntimeException('LATE_EXIT_POLICY_INVALID');
+        return $minutes;
     }
 }

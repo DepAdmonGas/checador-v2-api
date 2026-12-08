@@ -112,13 +112,14 @@ try {
     $b02Check($entryHttp['status']===201&&($entryHttp['json']['status']??null)==='ACCEPTED'&&$entry&&str_starts_with($entry['source_timestamp_raw'],$workDate.'T19:30:00')&&$entry['metodo_captura']==='TEMPORARY_CODE'&&$entry['processing_status']==='RECEIVED'&&in_array($entry['validation_flags'],['','[]'],true)&&($binding['punch_binding_state']??null)==='LINKED'&&($binding['linked_punch_event_uuid']??null)===$entryUuid,'authenticated HTTP ingestion persists the PIN entry and links its immutable original event');
 } finally { proc_terminate($entryServer['proc']);proc_close($entryServer['proc']); }
 
-$runBatchAt=static function(string $when)use($clockLibrary,$socket,$workerId,$workplace,$workDate,$device,$physical):array {
+$runBatchForAt=static function(string $when,int $targetWorker,string $targetDate,string $mode='run')use($clockLibrary,$socket,$workplace,$device,$physical):array {
     $env=getenv();if(!is_array($env))$env=[];$env['LD_PRELOAD']=$clockLibrary;$env['CHECADOR_TEST_CLOCK_EPOCH']=(string)(new DateTimeImmutable($when,new DateTimeZone('UTC')))->getTimestamp();
-    $cmd=[PHP_BINARY,'-d','mysqli.default_socket='.$socket,__DIR__.'/v2_m11_temporal_clock_worker.php',(string)$workerId,(string)$workplace,$workDate,'run','-','UTC',(string)$device,(string)$physical];
+    $cmd=[PHP_BINARY,'-d','mysqli.default_socket='.$socket,__DIR__.'/v2_m11_temporal_clock_worker.php',(string)$targetWorker,(string)$workplace,$targetDate,$mode,'-','UTC',(string)$device,(string)$physical];
     $p=proc_open($cmd,[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,dirname(__DIR__),$env);if(!is_resource($p))throw new RuntimeException('B02_BATCH_START_FAILED');
     fclose($pipes[0]);$out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$code=proc_close($p);$v=json_decode(trim((string)$out),true);
     if($code!==0||!is_array($v))throw new RuntimeException('B02_BATCH_FAILED '.json_encode(['exit'=>$code,'stderr'=>$err,'stdout'=>$out]));return $v;
 };
+$runBatchAt=static fn(string $when):array=>$runBatchForAt($when,$workerId,$workDate);
 $openBatch=$runBatchAt($exitDate.' 03:31:00');
 $shift=$db->query("SELECT * FROM op_rh_v2_jornadas_programadas WHERE id_personal=$workerId AND id_estacion=$workplace AND fecha_jornada_local='$workDate' ORDER BY id DESC LIMIT 1")->fetch_assoc();$shiftId=(int)($shift['id']??0);
 $openPair=$shiftId?$db->query("SELECT p.id,p.revision_numero,p.estado_pareo,p.estado_completitud_l2,s.id_marcacion_entrada,s.id_marcacion_salida,s.estado_segmento FROM op_rh_v2_pareos_jornada p JOIN op_rh_v2_pareos_segmentos s ON s.id_pareo_jornada=p.id WHERE p.id_jornada_programada=$shiftId ORDER BY p.revision_numero DESC,s.ordinal_segmento LIMIT 1")->fetch_assoc():null;
@@ -214,3 +215,66 @@ try {
 
     echo 'B02_READBACK='.json_encode(['work_date'=>$workDate,'shift_id'=>$shiftId,'entry'=>$entry,'open_j1'=>$openPair,'open_level2_status'=>$openPair['estado_completitud_l2'],'exit_gate'=>$exitGate['json']['data'],'exit'=>$exit,'telemetry_rows'=>$telemetryRecorded,'level2'=>$level2Readback,'final_j1'=>$finalPair,'j2'=>$j2,'worked_segment_seconds'=>$workedSegment,'next_date_shift_count'=>$nextShiftCount,'replay_http'=>$replay['status'],'replay_count'=>$replayCount,'batch_replay_status'=>$batchReplay['batch']['status']??null,'pair_count_before_batch_replay'=>$pairCountBeforeReplay,'pair_count_after_batch_replay'=>$pairCountAfterReplay],JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE).PHP_EOL;
 } finally { proc_terminate($exitServer['proc']);proc_close($exitServer['proc']); }
+
+// Synthetic reconciliation for the real defect shape: next-day 14:00-20:00
+// entry was persisted as the prior day's exit. Only disposable fixture rows
+// are seeded; the existing batch/J1/J2 writers perform the repair.
+$recoveryWorker=991311;$recoveryReference='b02-recovery-worker';$recoveryEntryUuid='b02-recovery-entry-'.bin2hex(random_bytes(8));$recoveryCurrentUuid='b02-recovery-current-'.bin2hex(random_bytes(8));
+$db->query("INSERT INTO op_rh_personal(id,no_colaborador,id_estacion,nombre_completo,estado) VALUES($recoveryWorker,$recoveryWorker,$physical,'B02 synthetic recovery worker',1)");
+$membership=$db->prepare('INSERT INTO op_rh_personal_localidad_version(worker_id,workplace_id,valid_from_utc,recorded_at_utc) VALUES(?,?,?,?)');$membership->bind_param('iiss',$recoveryWorker,$workplace,$membershipFrom,$membershipFrom);$membership->execute();$membership->close();
+$identity=$db->prepare("INSERT INTO op_rh_v2_dispositivo_identidad_personal(id_dispositivo,referencia_externa_personal,id_personal,valido_desde,valido_hasta,es_activo) VALUES(?,?,?,'2020-01-01 00:00:00',NULL,1)");$identity->bind_param('isi',$device,$recoveryReference,$recoveryWorker);$identity->execute();$identity->close();
+$recoveryTemplateKey='B02-RECOVERY-'.bin2hex(random_bytes(4));$templateInsert=$db->prepare("INSERT INTO op_rh_v2_turnos_plantillas(clave,version,nombre,tipo_turno) VALUES(?,1,'B02 recovery day','REGULAR')");$templateInsert->bind_param('s',$recoveryTemplateKey);$templateInsert->execute();$recoveryTemplate=(int)$templateInsert->insert_id;$templateInsert->close();
+$segmentInsert=$db->prepare("INSERT INTO op_rh_v2_turnos_segmentos(id_plantilla,ordinal,tipo_segmento,hora_inicio_local,hora_fin_local,dia_offset_inicio,dia_offset_fin) VALUES(?,1,'WORK','14:00:00','20:00:00',0,0)");$segmentInsert->bind_param('i',$recoveryTemplate);$segmentInsert->execute();$segmentInsert->close();
+foreach ([$workDate,$exitDate] as $recoveryDate) { $dayName=$days[(int)(new DateTimeImmutable($recoveryDate,new DateTimeZone('UTC')))->format('N')-1];$assignment=$db->prepare("INSERT INTO op_rh_v2_turnos_asignaciones(id_personal,id_estacion,id_plantilla,tipo_asignacion,dia_semana,valido_desde,es_activo) VALUES(?,?,?,'HABITUAL',?,?,1)");$assignment->bind_param('iiiss',$recoveryWorker,$workplace,$recoveryTemplate,$dayName,$recoveryDate);$assignment->execute();$assignment->close(); }
+$recoveryStartServer=$spawnClockedHttp($workDate.' 14:43:44',sys_get_temp_dir().'/b02-recovery-start.log');
+try {
+    $body=['event_uuid'=>$recoveryEntryUuid,'external_worker_reference'=>$recoveryReference,'source_timestamp'=>$workDate.'T14:43:44Z','source_timezone'=>'UTC','capture_method'=>'BIOMETRIC'];
+    $response=$http($recoveryStartServer['base'].'/api/v2/punch-events','POST',$body,$headers);
+    $recoveryEntry=$db->query("SELECT * FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($recoveryEntryUuid)."'")->fetch_assoc();
+    $b02Check($response['status']===201&&$recoveryEntry&&$recoveryEntry['processing_status']==='RECEIVED','synthetic first-day entry is ingested through the unchanged endpoint');
+} finally { proc_terminate($recoveryStartServer['proc']);proc_close($recoveryStartServer['proc']); }
+$recoverySeed=$runBatchForAt($exitDate.' 15:12:00',$recoveryWorker,$workDate);
+$recoveryPriorShift=$db->query("SELECT * FROM op_rh_v2_jornadas_programadas WHERE id_personal=$recoveryWorker AND id_estacion=$workplace AND fecha_jornada_local='$workDate'")->fetch_assoc();$recoveryPriorId=(int)($recoveryPriorShift['id']??0);
+$b02Check(($recoverySeed['batch']['status']??null)==='EXECUTED'&&$recoveryPriorId>0,'existing batch materializes and evaluates the prior synthetic shift');
+require_once __DIR__.'/../modelo/v2/shift/ScheduledShiftMaterializationService.php';
+(new ScheduledShiftMaterializationService($db))->materializeSingleDay($recoveryWorker,$workplace,$exitDate);
+$recoveryCurrentShift=$db->query("SELECT id FROM op_rh_v2_jornadas_programadas WHERE id_personal=$recoveryWorker AND id_estacion=$workplace AND fecha_jornada_local='$exitDate'")->fetch_assoc();$recoveryCurrentId=(int)($recoveryCurrentShift['id']??0);
+$recoveryCurrentServer=$spawnClockedHttp($exitDate.' 15:13:29',sys_get_temp_dir().'/b02-recovery-current.log');
+try {
+    $body=['event_uuid'=>$recoveryCurrentUuid,'external_worker_reference'=>$recoveryReference,'source_timestamp'=>$exitDate.'T15:12:56Z','source_timezone'=>'UTC','capture_method'=>'BIOMETRIC'];
+    $response=$http($recoveryCurrentServer['base'].'/api/v2/punch-events','POST',$body,$headers);
+    $recoveryCurrentPunch=$db->query("SELECT * FROM op_rh_v2_marcaciones_crudas WHERE id_dispositivo=$device AND event_uuid='".$db->real_escape_string($recoveryCurrentUuid)."'")->fetch_assoc();
+    $receiptDelay=$recoveryCurrentPunch?(int)$db->query("SELECT TIMESTAMPDIFF(SECOND,ocurrido_at_utc,recibido_at_utc) seconds FROM op_rh_v2_marcaciones_crudas WHERE id=".(int)$recoveryCurrentPunch['id'])->fetch_assoc()['seconds']:-1;
+    $b02Check($response['status']===201&&$recoveryCurrentPunch&&$recoveryCurrentPunch['source_timestamp_raw']===$exitDate.'T15:12:56Z'&&$recoveryCurrentPunch['processing_status']==='RECEIVED'&&$receiptDelay===33,'next-day punch retains its original timestamp and 33-second delayed receipt');
+} finally { proc_terminate($recoveryCurrentServer['proc']);proc_close($recoveryCurrentServer['proc']); }
+$priorLatest=$db->query("SELECT id,revision_numero FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryPriorId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+$badRev=(int)$priorLatest['revision_numero']+1;$badFingerprint=hash('sha256','synthetic historical false next-day exit');
+$badHeader=$db->prepare("INSERT INTO op_rh_v2_pareos_jornada(id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,creado_at_utc) VALUES(?,?,?,?,?,'v2.5-p1-v11','INCOMPLETE','EXACT_PAIR',?,UTC_TIMESTAMP())");
+$badHeader->bind_param('iiisis',$recoveryPriorId,$recoveryWorker,$workplace,$workDate,$badRev,$badFingerprint);$badHeader->execute();$badPairId=(int)$badHeader->insert_id;$badHeader->close();
+$recoveryEntryId=(int)$recoveryEntry['id'];$recoveryCurrentPunchId=(int)$recoveryCurrentPunch['id'];
+$badSegment=$db->prepare("INSERT INTO op_rh_v2_pareos_segmentos(id_pareo_jornada,ordinal_segmento,id_marcacion_entrada,id_marcacion_salida,estado_segmento,creado_at_utc) VALUES(?,1,?,?,'EXACT_PAIR',UTC_TIMESTAMP())");$badSegment->bind_param('iii',$badPairId,$recoveryEntryId,$recoveryCurrentPunchId);$badSegment->execute();$badSegmentId=(int)$badSegment->insert_id;$badSegment->close();
+$badAssociation=$db->prepare("INSERT INTO op_rh_v2_pareos_marcaciones_asociadas(id_pareo_jornada,id_pareo_segmento,id_marcacion_cruda,rol_marcacion,creado_at_utc) VALUES(?,?,?, ?,UTC_TIMESTAMP())");
+foreach ([[$recoveryEntryId,'ENTRY'],[$recoveryCurrentPunchId,'EXIT']] as [$punchId,$role]) { $badAssociation->bind_param('iiis',$badPairId,$badSegmentId,$punchId,$role);$badAssociation->execute(); }$badAssociation->close();
+$blockedCurrent=$runBatchForAt($exitDate.' 15:13:35',$recoveryWorker,$exitDate,'preview');
+$b02Check(in_array('J1_ACTIVE_REVISION_COMPETITION',(array)($blockedCurrent['preview']['plan']['blockers']??[]),true),'current shift stays blocked while the effective historical revision claims its entry');
+$reconciledPrior=$runBatchForAt($exitDate.' 15:14:00',$recoveryWorker,$workDate);
+$priorAfter=$db->query("SELECT id,revision_numero,estado_pareo FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryPriorId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+$priorAfterSegment=$db->query("SELECT id_marcacion_entrada,id_marcacion_salida,estado_segmento FROM op_rh_v2_pareos_segmentos WHERE id_pareo_jornada=".(int)$priorAfter['id']." AND ordinal_segmento=1")->fetch_assoc();
+$priorCalc=$db->query("SELECT id,id_pareo_jornada,estado_calculo,segundos_trabajados_totales FROM op_rh_v2_calculos_jornada WHERE id_jornada_programada=$recoveryPriorId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+$b02Check(($reconciledPrior['batch']['status']??null)==='EXECUTED'&&(int)$priorAfter['revision_numero']===$badRev+1&&(int)$priorAfterSegment['id_marcacion_entrada']===$recoveryEntryId&&$priorAfterSegment['id_marcacion_salida']===null&&$priorAfterSegment['estado_segmento']==='PARTIAL_MISSING_OUT','existing writer appends a corrective prior J1 revision with missing exit preserved');
+$b02Check($priorCalc&&(int)$priorCalc['id_pareo_jornada']===(int)$priorAfter['id']&&$priorCalc['estado_calculo']==='PENDING_SYNC'&&$priorCalc['segundos_trabajados_totales']===null,'existing J2 writer links corrected revision without inventing worked seconds');
+$reconciledCurrent=$runBatchForAt($exitDate.' 15:14:20',$recoveryWorker,$exitDate);
+$currentLatest=$db->query("SELECT id,revision_numero,estado_pareo FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryCurrentId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+$currentSegment=$currentLatest?$db->query("SELECT id_marcacion_entrada,id_marcacion_salida,estado_segmento FROM op_rh_v2_pareos_segmentos WHERE id_pareo_jornada=".(int)$currentLatest['id']." AND ordinal_segmento=1")->fetch_assoc():null;
+$currentCalc=$db->query("SELECT id,id_pareo_jornada,estado_calculo FROM op_rh_v2_calculos_jornada WHERE id_jornada_programada=$recoveryCurrentId ORDER BY revision_numero DESC LIMIT 1")->fetch_assoc();
+$b02Check(($reconciledCurrent['batch']['status']??null)==='EXECUTED'&&$currentSegment&&(int)$currentSegment['id_marcacion_entrada']===$recoveryCurrentPunchId&&$currentSegment['id_marcacion_salida']===null,'current shift receives same immutable event as its entry after prior claim reconciliation');
+$b02Check($currentCalc&&(int)$currentCalc['id_pareo_jornada']===(int)$currentLatest['id']&&$currentCalc['estado_calculo']==='PENDING_SYNC','current J2 remains provisional while Level 2 is incomplete');
+$effectiveCount=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_segmentos ps JOIN op_rh_v2_pareos_jornada p ON p.id=ps.id_pareo_jornada WHERE ps.id_marcacion_entrada=$recoveryCurrentPunchId AND ((p.id_jornada_programada=$recoveryPriorId AND p.revision_numero=(SELECT MAX(p2.revision_numero) FROM op_rh_v2_pareos_jornada p2 WHERE p2.id_jornada_programada=$recoveryPriorId)) OR (p.id_jornada_programada=$recoveryCurrentId AND p.revision_numero=(SELECT MAX(p2.revision_numero) FROM op_rh_v2_pareos_jornada p2 WHERE p2.id_jornada_programada=$recoveryCurrentId)))")->fetch_assoc()['n'];
+$b02Check($effectiveCount===1,'latest effective J1 revisions do not double-assign the next-day punch');
+$historicalCount=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryPriorId AND id=$badPairId")->fetch_assoc()['n'];
+$b02Check($historicalCount===1,'incorrect historical J1 revision remains immutable and preserved');
+$beforeReplay=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryCurrentId")->fetch_assoc()['n'];
+$replayRecovery=$runBatchForAt($exitDate.' 15:14:40',$recoveryWorker,$exitDate);
+$afterReplay=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_pareos_jornada WHERE id_jornada_programada=$recoveryCurrentId")->fetch_assoc()['n'];
+$b02Check(($replayRecovery['batch']['status']??null)==='EXECUTED'&&$beforeReplay===$afterReplay,'reconciliation replay is idempotent after identical evidence');
+echo 'B02_FALSE_NEXT_DAY_EXIT_RECOVERY='.json_encode(['prior_shift_id'=>$recoveryPriorId,'current_shift_id'=>$recoveryCurrentId,'historical_bad_pairing_id'=>$badPairId,'corrected_prior'=>$priorAfter,'corrected_current'=>$currentLatest,'worked_seconds'=>$priorCalc['segundos_trabajados_totales']??null,'effective_current_claims'=>$effectiveCount,'replay_status'=>$replayRecovery['batch']['status']??null],JSON_UNESCAPED_SLASHES).PHP_EOL;
