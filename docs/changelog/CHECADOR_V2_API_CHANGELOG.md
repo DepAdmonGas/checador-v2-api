@@ -1678,7 +1678,8 @@
 ## 2026-12-07 — JL02 technical closure and scoped publication approval
 - **Actividad:** El propietario aprobó cierre técnico, commit y push exclusivamente a `feature/jl02-contractual-working-time`; registro en Activity Ledger Entry 090.
 - **Candidato:** Los SHA-256 del servicio (`d0795290bc8ddf16878871a4da1e7df2d7b2d9acb61ab4656e26104b8b76679b`) y pruebas (`5315f5df43635e5557b67970f31b23fa22cd69886fa0487ea58d5b1972ec13ee`) coinciden con el validado (53 aserciones / 28 casos); no se repitió la suite.
-- **Prepublicación:** Diff limitado a cuatro archivos JL02 y cuatro documentos de trazabilidad; `git diff --check` PASS. Freeze, JL01, JL04, JL05 y archivos operativos sin cambios. Publicación remota pendiente de ejecución/verificación.
+- **Publicación:** Commit `a06798793aae4ac910cda802b195594eb1b6e7c2` creado con exactamente los ocho archivos autorizados y publicado en `origin/feature/jl02-contractual-working-time`; `git ls-remote` coincide con HEAD local. Worktree limpio.
+- **Validación:** `git diff --check` PASS. Freeze SHA-256 conservado; JL01/JL04/JL05 y archivos operativos sin cambios. No se repitió la suite porque los hashes del candidato coinciden con el validado.
 - **Límites:** No merge, Plesk, integración operativa, acceso a DB/datos reales, salarios, nómina, JL03 o interpretaciones jurídicas pendientes.
 # 2026-12-07 — JL01 independent labor working-time policy
 

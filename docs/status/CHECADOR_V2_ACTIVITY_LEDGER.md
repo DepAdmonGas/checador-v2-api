@@ -1415,9 +1415,10 @@
 - **ACTIVITY_ID:** ADMON_GAS_CONTRACTUAL_WORKING_TIME_JL02_CLOSURE_AND_PUBLICATION
 - **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL02 evolution line)
 - **TYPE:** OWNER_APPROVED_TECHNICAL_CLOSURE_AND_BRANCH_ONLY_PUBLICATION
-- **STATUS:** CLOSURE_APPROVED; CANDIDATE_VERIFIED; PUBLICATION_IN_PROGRESS; NOT_OPERATIONALLY_INTEGRATED
+- **STATUS:** IMPLEMENTED; TESTS_PASS; COMMITTED_AND_PUBLISHED; REMOTE_SHA_VERIFIED; NOT_OPERATIONALLY_INTEGRATED
 - **APPROVAL:** Owner approved technical closure and commit/push exclusively to `feature/jl02-contractual-working-time` in `/tmp/checador-v2-api-jl02`, from base `657bb151cc4a0142a38d99c1914baa8d41c302ee`.
 - **CANDIDATE:** Service SHA-256 `d0795290bc8ddf16878871a4da1e7df2d7b2d9acb61ab4656e26104b8b76679b`; tests SHA-256 `5315f5df43635e5557b67970f31b23fa22cd69886fa0487ea58d5b1972ec13ee`; both match the candidate validated with 53 assertions / 28 cases. Full tests were not rerun.
 - **ALLOWLIST:** The four JL02 artifacts plus Activity Ledger, Current Status, Delivery Roadmap, and API Changelog only. JL01/JL04/JL05, Architecture Freeze and operational files are excluded.
-- **PREPUBLICATION:** `git diff --check` PASS; Freeze SHA-256 reverified; protected module diffs empty. Commit/push and remote synchronization will be recorded after execution.
+- **PUBLICATION:** Commit `a06798793aae4ac910cda802b195594eb1b6e7c2` created with exactly the eight allowlisted files; pushed to `origin/feature/jl02-contractual-working-time`. `git ls-remote` returned the same SHA as local HEAD. Worktree clean after publication.
+- **VALIDATION / GOVERNANCE:** `git diff --check` PASS; Freeze SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85` unchanged; protected JL01/JL04/JL05 and operational path diffs empty. No JL02 tests rerun because the validated candidate hashes matched exactly.
 - **LIMITS:** No merge, deployment, runtime invocation, operational integration, DB/data access, migration, payroll, legal conclusion or JL03 work.
