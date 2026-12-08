@@ -13,8 +13,8 @@ Before EVERY future Checador task (coding, audit, documentation, or planning), t
 ```text
 DOCUMENTATION_CONTEXT_LOADED: YES
 CURRENT_STATUS_SHA256: <sha256 of docs/status/CHECADOR_V2_CURRENT_STATUS.md>
-ACTIVITY_LEDGER_SHA256: f12bdd776601d8273d751b5bafdd901adb77705ccee879b0f1ada3b8532cbd40
-DELIVERY_ROADMAP_SHA256: 4337b3bb265b9cf88a9281c1758b6c7e60b3a49f26844bb38aa433ddf1285057
+ACTIVITY_LEDGER_SHA256: f54b410ca21f6fe34091a00390bf62fcb2e4a0b07b68ccbd2938761540062cd8
+DELIVERY_ROADMAP_SHA256: 80efeb77208b1738339a77fd48469ba5b433ed5033b4ffe087cb278470a7ad2f
 ARCHITECTURE_FREEZE_SHA256: 87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85
 SHIFT_MODEL_SPEC_SHA256: 7fa934b7e12ed7a8cca74e52420de0373494ed7cd47b233635288fe5abea52a6
 SHIFT_CONTRACT_SPEC_SHA256: 0a3ebc362471ec952d49d2c8debd504656f7fc842f0701d4b1c8db82d0ffa30f
@@ -25,6 +25,7 @@ INDEPENDENT_EVOLUTION_LINE_JL01: CODE_IMPLEMENTED_ISOLATED_TESTS_PASS
 INDEPENDENT_EVOLUTION_LINE_JL04: IMPLEMENTED_ISOLATED_TESTS_PASS_PUBLISHED_REMOTE_VERIFIED
 INDEPENDENT_EVOLUTION_LINE_JL05: IMPLEMENTED_ISOLATED_TESTS_PASS_97_ASSERTIONS_45_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
 INDEPENDENT_EVOLUTION_LINE_JL02: IMPLEMENTED_ISOLATED_TESTS_PASS_53_ASSERTIONS_28_CASES_PUBLISHED_REMOTE_VERIFIED_NOT_INTEGRATED
+INDEPENDENT_EVOLUTION_LINE_JL03: IMPLEMENTED_ISOLATED_TESTS_PASS_36_ASSERTIONS_32_CASES_NOT_PUBLISHED_NOT_INTEGRATED
 A05_RUNTIME_STATE: COMPLETED
 LECTOR_IMPLEMENTATION_STATUS: COMPLETE
 LECTOR_ACTIVE_DEVELOPMENT: NO
@@ -36,7 +37,7 @@ If `DOCUMENTATION_CONTEXT_LOADED` is not `YES` or `TASK_CONSISTENT_WITH_CURRENT_
 
 If `LECTOR_ACTIVE_DEVELOPMENT` is `NO`, the agent MUST NOT modify Lector source code without explicit project-owner authorization to reopen Lector development.
 
-`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means independent JL01/JL02/JL04/JL05 lines are represented here; each implementation scope requires its own companion authorization. Their scoped approvals do not grant blanket implementation authorization. V2.7 remains the active milestone for the operational Checador line.
+`TASK_CONSISTENT_WITH_CURRENT_STATUS: YES` means independent JL01/JL02/JL03/JL04/JL05 lines are represented here; each implementation scope requires its own companion authorization. Their scoped approvals do not grant blanket implementation authorization. V2.7 remains the active milestone for the operational Checador line.
 
 ---
 
@@ -339,3 +340,14 @@ After approving the 97/97 JL01 test result, the project owner authorized commit 
 - **Close/replacement:** Endpoints and authorization paths exist, but DB lifecycle validation is pending an isolated test database. The current runtime suite drops/recreates Shift Scheduling and Journey tables; it was not run against `bd_admongas`.
 - **Validation:** Authorization static 31/31, role/scope 23/23, read scope 25/25, membership 8/8, Portal M03 capture 24/24; PHP lint and diff check PASS. Prior real Chrome evidence for Encargado create/readback and Dirección read-only remains applicable because no Portal runtime/UI changes were made. Human visual approval remains pending.
 - **Data / governance:** No database writes, production changes, contract edits, ACL changes, or changes to the 89 original punch UUIDs in this review. The QA assignment remains explicitly non-official. Architecture Freeze and Delivery Roadmap remain unchanged. `LAST_COMPLETED_ACTIVITY` remains the Section 12 QA assignment; this review is not a full M03 closeout.
+
+
+### 8.13. JL03 scheduled working-time assessment (2026-12-07)
+
+The owner approved JL03 contract V1.0 and its literal scoped companion authorization, recorded in Activity Ledger Entry 091. Implementation is limited to the four JL03 files and required tracking documents on `feature/jl03-scheduled-working-time-assessment` from base `5a487143e310e7b35d0a1754e648b0b413a2814f`.
+
+The isolated pure service assesses explicit schedule snapshots using integer seconds. Its tests pass 36 assertions in 32 cases. It preserves unknown, incomplete, and conflicting states; keeps historical revisions separate; detects duplicates/overlaps; and does not treat scheduled time as worked time, attendance, overtime, payable time, operational coverage, or legal compliance. JL01 policy and JL02 contract comparisons use explicit read-only snapshots only.
+
+Architecture Freeze V1.0 remains byte-identical at SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`, with global `IMPLEMENTATION_AUTHORIZED: NO`. No operational files, JL01/JL02/JL04/JL05 files, database, real data, runtime, commit, push, merge, or deployment were changed or used.
+
+Pending labor-counsel and source-authority decisions in the JL03 contract remain unresolved and unimplemented. No operational milestone is changed or closed. Operational integration and publication remain unauthorized.

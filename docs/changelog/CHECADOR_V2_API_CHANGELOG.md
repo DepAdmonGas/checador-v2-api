@@ -1691,3 +1691,11 @@
 - **Pending:** Labor-counsel interpretations remain unimplemented. No payable-time or legal-compliance conclusion; employer-wide cross-establishment aggregation remains unresolved.
 - **Database/operational impact:** None. No DB access, tables, migrations, real data, runtime invocation, automatic integration, Portal3/Lector/processor/J1/J2/M06/M11 changes, or deployment. At the implementation-validation checkpoint, no push or merge had occurred. Architecture Freeze V1.0 remains unchanged.
 - **Publication:** After separate owner approval, implementation commit `778067f8bb36ebf76eaa086b6d75a39ec27de468` was pushed exclusively to `feature/jl01-labor-working-time-policy`; the remote SHA matched at verification. No merge or operational integration.
+
+
+## 2026-12-07 — JL03 scheduled working-time assessment (isolated implementation)
+- **Actividad:** Implementación aislada de JL03 bajo autorización complementaria literal del propietario; registro canónico en Activity Ledger Entry 091.
+- **Archivos JL03:** `docs/v2/JL03_SCHEDULED_WORKING_TIME_ASSESSMENT_CONTRACT_V1.0.md`, `docs/v2/JL03_SCHEDULED_WORKING_TIME_ASSESSMENT_AUTHORIZATION_ADDENDUM_V1.0.md`, `modelo/v2/labor/LaborScheduledWorkingTimeAssessmentService.php` y `tests/v2_labor_scheduled_working_time_assessment_tests.php`.
+- **Servicio:** Comparación técnica pura/determinista de snapshots programados explícitos, con segundos enteros, procedencia por persona/localidad/estación física, estados desconocidos/incompletos/conflictivos, revisiones históricas separadas, protección contra duplicidades y detección de solapamientos. No declara asistencia, tiempo trabajado, horas extra, pago, cobertura ni cumplimiento.
+- **Validación:** 36 aserciones en 32 casos PASS; PHP lint PASS; `git diff --check` PASS.
+- **Pendientes:** Interpretaciones legales y autoridad/completitud de fuentes enumeradas en contrato JL03 permanecen pendientes y no implementadas. No DB/migraciones, datos reales, adaptadores, runtime, integración operativa, commit, push, merge o despliegue. Freeze intacto y autorización global NO.

@@ -1422,3 +1422,19 @@
 - **PUBLICATION:** Commit `a06798793aae4ac910cda802b195594eb1b6e7c2` created with exactly the eight allowlisted files; pushed to `origin/feature/jl02-contractual-working-time`. `git ls-remote` returned the same SHA as local HEAD. Worktree clean after publication.
 - **VALIDATION / GOVERNANCE:** `git diff --check` PASS; Freeze SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85` unchanged; protected JL01/JL04/JL05 and operational path diffs empty. No JL02 tests rerun because the validated candidate hashes matched exactly.
 - **LIMITS:** No merge, deployment, runtime invocation, operational integration, DB/data access, migration, payroll, legal conclusion or JL03 work.
+
+
+### Entry 091
+- **DATE:** 2026-12-07
+- **ACTIVITY_ID:** ADMON_GAS_SCHEDULED_WORKING_TIME_ASSESSMENT_JL03_IMPLEMENTATION
+- **PROJECT:** ADMON GAS — Gestión de Jornada Laboral 2027–2030 (independent JL03 evolution line)
+- **TYPE:** OWNER_APPROVED_SCOPED_COMPANION_AUTHORIZATION_AND_ISOLATED_IMPLEMENTATION
+- **STATUS:** IMPLEMENTED; FOCUSED_TESTS_PASS; NOT_OPERATIONALLY_INTEGRATED; NOT_PUBLISHED
+- **APPROVAL:** Owner expressly approved the literal §4 companion authorization in `docs/v2/JL03_SCHEDULED_WORKING_TIME_ASSESSMENT_AUTHORIZATION_ADDENDUM_V1.0.md` on 2026-12-07. The text and four-file scope were checked before implementation.
+- **BASE / ISOLATION:** `5a487143e310e7b35d0a1754e648b0b413a2814f`; branch `feature/jl03-scheduled-working-time-assessment`; worktree `/tmp/checador-v2-api-jl03`.
+- **SCOPE:** Contract/addendum, pure deterministic `LaborScheduledWorkingTimeAssessmentService`, isolated synthetic-snapshot tests, and these four canonical tracking documents only. No adapters, database, real/personal data, schedule mutation, runtime invocation, operational integration, commit, push, merge, or deployment.
+- **BEHAVIOR / SAFEGUARDS:** Integer-second evaluation of explicit effective schedule snapshots; separate worker, locality and physical-station provenance; effective and historical revision distinction; duplicate and overlap detection; unknown/incomplete/conflicted evidence is not zero; explicit day off differs from unknown/unscheduled; JL02 contract and JL01 policy comparisons require explicit snapshots. Programmed time is never attendance, worked, overtime, payable, coverage, or legal compliance evidence.
+- **FILES / SHA-256:** Contract `63bdca2d658cf712049e9b9c11959fd02d344d25004dddcadfe2d62ccf6eb08e`; addendum `6ca7587eea30707a12a64cefd59504d4bb2a111a8ae3c943c987ac6281cbdd03`; service `fdbe17b0b6a3e1568dca6d23ef11247de1c0d1484701697e07657d74d22198a3`; tests `56a9ebface975b91820cddf91d90400191921b8647bffcfb5835b19108e6de6b`.
+- **VALIDATION:** JL03 suite PASS (36 assertions / 32 cases); PHP lint PASS for service/tests; `git diff --check` PASS.
+- **GOVERNANCE:** Architecture Freeze SHA-256 remains `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`; global `IMPLEMENTATION_AUTHORIZED: NO` unchanged. JL01/JL02/JL04/JL05 and operational files are outside the change scope.
+- **PENDING:** Legal treatment of weekly anchor/cross-year weeks, overnight attribution, contractual interpretation and rest/break classification; approved source completeness/export semantics for unmaterialized schedules; contractual-data authority/precedence; employer identity; operational caller/adapter and integration approval remain unresolved and unimplemented. No operational activity is closed.

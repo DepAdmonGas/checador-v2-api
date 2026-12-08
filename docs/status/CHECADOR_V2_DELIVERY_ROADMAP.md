@@ -156,3 +156,16 @@ To resolve the naming collision between early product roadmaps and technical dep
 - **Pending:** Institutional source authority; relation/employer identity; document precedence; variable distributions, rests and retroactive effects; labor-counsel interpretations. JL03 interface is undefined and was not invented.
 - **Schedule:** No dates or changes assigned to operational milestones.
 - **Next gate:** Any operational reader/integration or data-source adapter needs a separate contract and authorization.
+
+
+## 9. INDEPENDENT EVOLUTION LINE — ADMON GAS SCHEDULED WORKING-TIME ASSESSMENT (JL03)
+
+- **Activity:** JL03 — `LaborScheduledWorkingTimeAssessmentService`.
+- **Relationship to operational track:** Independent labor evolution line; no change to the active V2.7 milestone and no operational integration authorization.
+- **Status as of 2026-12-07:** Owner-approved contract and literal scoped companion authorization recorded in Activity Ledger Entry 091. Isolated service implementation complete; focused tests pass (36 assertions / 32 cases). Not published or integrated.
+- **Scope:** Pure deterministic assessment of explicit scheduled-time snapshots using integer seconds. The allowlist is the four JL03 contract/addendum/service/test files, plus this required canonical traceability set. No adapters, persistence, database, real data, schedule mutation, or runtime caller.
+- **Safeguards:** Unknown/incomplete/conflicted evidence is not zero; historical revisions are not accumulated; duplicate intervals are not double-counted; overlaps remain review-required; scheduled time is not attendance, worked, overtime, payable, operational coverage, or a legal-compliance result.
+- **Dependencies:** Read-only JL01 policy and JL02 contract snapshots are accepted only when explicitly supplied. No JL01/JL02 APIs or adapters are modified or invented. M03/M04 sources remain caller-provided snapshots; no operational integration.
+- **Pending:** Counsel decisions on weekly anchor and cross-year treatment, overnight attribution, rest/break interpretation and contractual comparison; authoritative completeness/export source; contract source authority/precedence; employer identity; future caller and integration authorization.
+- **Schedule:** No dates assigned; operational milestone dates/statuses remain unchanged.
+- **Next gate:** Any publication or operational caller/integration requires its own approval.
