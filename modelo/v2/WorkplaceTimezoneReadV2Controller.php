@@ -108,7 +108,8 @@ class WorkplaceTimezoneReadV2Controller
         // M03 scheduling readers use their narrow capability and must not need
         // the broader biometricos ACL merely to resolve the same station's
         // timezone. Other biometricos clients keep their existing gate.
-        if (!$authz['success'] && (int)($authz['code'] ?? 0) === 403) {
+        if (!$authz['success'] && (int)($authz['code'] ?? 0) === 403
+            && ($authz['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED') {
             $authz = ShiftSchedulingAuthorizationService::authorize(
                 $conexion,
                 $auth,
@@ -118,7 +119,8 @@ class WorkplaceTimezoneReadV2Controller
         }
         // M05 uses the same read-only timezone metadata but never gains access
         // to scheduling assignments or any write/evaluation operation.
-        if (!$authz['success'] && (int)($authz['code'] ?? 0) === 403) {
+        if (!$authz['success'] && (int)($authz['code'] ?? 0) === 403
+            && ($authz['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED') {
             $authz = JourneyReadAuthorizationService::authorize($conexion, $auth);
         }
         if (!$authz['success']) {
@@ -368,7 +370,6 @@ class WorkplaceTimezoneReadV2Controller
 
             $reflector = new ReflectionClass('Portal3JwtAuthHelper');
             $method = $reflector->getMethod('resolveStationScope');
-            $method->setAccessible(true);
             $authorizedStations = $method->invoke(null, $conexion, $auth, $supportedStations);
 
             if (empty($authorizedStations)) {

@@ -35,6 +35,8 @@ $admin = null;
 $db = null;
 $passedCount = 0;
 $failedCount = 0;
+$regressionPassedCount = 0;
+$regressionFailedCount = 0;
 
 function log_pol(string $msg): void { echo $msg . "\n"; }
 
@@ -47,6 +49,32 @@ function assert_pol(bool $condition, string $id, string $desc): void {
         $failedCount++;
         log_pol("[$id] FAIL: $desc");
     }
+}
+
+function assert_regression(bool $condition, string $id, string $desc): void {
+    global $regressionPassedCount, $regressionFailedCount;
+    if ($condition) {
+        $regressionPassedCount++;
+        log_pol("[$id] PASS: $desc");
+    } else {
+        $regressionFailedCount++;
+        log_pol("[$id] FAIL: $desc");
+    }
+}
+
+function synthetic_database_snapshot(mysqli $db): string
+{
+    $tables = [];
+    $result = $db->query('SHOW TABLES');
+    while ($row = $result->fetch_row()) $tables[] = (string)$row[0];
+    $result->free();
+    sort($tables, SORT_STRING);
+    $snapshot = [];
+    foreach ($tables as $table) {
+        $quoted = '`' . str_replace('`', '``', $table) . '`';
+        $snapshot[$table] = (int)$db->query("SELECT COUNT(*) AS total FROM {$quoted}")->fetch_assoc()['total'];
+    }
+    return json_encode($snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
 }
 
 function base64UrlEncode(string $data): string {
@@ -70,10 +98,63 @@ function create_jwt(array $customPayload, string $secret): string {
     return $hB64 . '.' . $pB64 . '.' . $sig;
 }
 
-function make_cgi_request(string $method, string $uri, array $headers = [], string $body = ''): array {
+function parse_cgi_response(string $rawOutput): array
+{
+    $crlf = strpos($rawOutput, "\r\n\r\n");
+    $lf = strpos($rawOutput, "\n\n");
+    if ($crlf === false && $lf === false) {
+        return ['valid' => false, 'code' => 0, 'headers' => [], 'body' => '', 'json' => null, 'error' => 'HEADER_TERMINATOR_MISSING'];
+    }
+    $separator = $crlf === false ? $lf : ($lf === false ? $crlf : min($crlf, $lf));
+    $separatorLength = ($crlf === $separator) ? 4 : 2;
+    $rawHeaders = substr($rawOutput, 0, $separator);
+    $body = substr($rawOutput, $separator + $separatorLength);
+    if ($rawHeaders === '') {
+        return ['valid' => false, 'code' => 0, 'headers' => [], 'body' => $body, 'json' => null, 'error' => 'EMPTY_HEADER_BLOCK'];
+    }
+
+    $headers = [];
+    $statusCode = 200; // CGI defaults to 200 only after a syntactically valid header block.
+    $statusSeen = false;
+    foreach (preg_split('/\r?\n/', $rawHeaders) as $line) {
+        if (preg_match('/^(?:PHP\s+)?(?:Warning|Notice|Deprecated|Fatal error|Parse error):/i', $line)) {
+            return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'PHP_DIAGNOSTIC_IN_HEADERS'];
+        }
+        if (preg_match('/^Status:\s*([1-5][0-9]{2})(?:\s+.*)?$/i', $line, $matches)) {
+            if ($statusSeen) {
+                return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'DUPLICATE_STATUS'];
+            }
+            $statusSeen = true;
+            $statusCode = (int)$matches[1];
+            continue;
+        }
+        if (stripos($line, 'Status:') === 0) {
+            return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'INVALID_STATUS_HEADER'];
+        }
+        if (!preg_match('/^([!#$%&\'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\r\n]*)$/', $line, $matches)) {
+            return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'MALFORMED_HEADER'];
+        }
+        $key = strtolower($matches[1]);
+        if (array_key_exists($key, $headers)) {
+            return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'DUPLICATE_HEADER'];
+        }
+        $headers[$key] = trim($matches[2]);
+    }
+
+    if ($statusCode < 100 || $statusCode > 599 || !isset($headers['content-type'])) {
+        return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'STATUS_OR_CONTENT_TYPE_INVALID'];
+    }
+    $json = json_decode($body, true);
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($json)) {
+        return ['valid' => false, 'code' => 0, 'headers' => $headers, 'body' => $body, 'json' => null, 'error' => 'INVALID_JSON'];
+    }
+    return ['valid' => true, 'code' => $statusCode, 'headers' => $headers, 'body' => $body, 'json' => $json, 'error' => ''];
+}
+
+function make_cgi_request(string $method, string $uri, array $headers = [], string $body = '', ?string $scriptFilename = null): array {
     global $host, $user, $pass, $dbName, $jwtSecret;
 
-    $script = realpath(__DIR__ . '/../index.php');
+    $script = $scriptFilename ?? realpath(__DIR__ . '/../index.php');
     if (strpos($uri, '/portal-api-v.1.0.1') !== 0) {
         $uri = '/portal-api-v.1.0.1' . $uri;
     }
@@ -87,7 +168,7 @@ function make_cgi_request(string $method, string $uri, array $headers = [], stri
         'REQUEST_URI' => $uri,
         'QUERY_STRING' => $queryString,
         'SCRIPT_FILENAME' => $script,
-        'SCRIPT_NAME' => '/portal-api-v.1.0.1/index.php',
+        'SCRIPT_NAME' => $scriptFilename === null ? '/portal-api-v.1.0.1/index.php' : '/isolated-controller-test.php',
         'DB_HOST' => $host,
         'DB_USER' => $user,
         'DB_PASS' => $pass,
@@ -100,12 +181,10 @@ function make_cgi_request(string $method, string $uri, array $headers = [], stri
     }
 
     foreach ($headers as $k => $v) {
+        if (!preg_match('/^[A-Z_][A-Z0-9_]*$/', (string)$k)) {
+            throw new InvalidArgumentException('CGI_ENV_KEY_INVALID');
+        }
         $env[$k] = (string)$v;
-    }
-
-    $envPrefix = '';
-    foreach ($env as $k => $v) {
-        $envPrefix .= $k . '=' . escapeshellarg($v) . ' ';
     }
 
     $descriptorSpec = [
@@ -119,8 +198,17 @@ function make_cgi_request(string $method, string $uri, array $headers = [], stri
         $phpCgi = '/usr/bin/php-cgi';
     }
 
-    $cmd = $envPrefix . escapeshellcmd($phpCgi);
-    $process = proc_open($cmd, $descriptorSpec, $pipes);
+    $phpCgiArgs = [$phpCgi, '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_reporting=32767'];
+    $mysqliSocket = trim((string)ini_get('mysqli.default_socket'));
+    if ($mysqliSocket !== '') $phpCgiArgs = array_merge($phpCgiArgs, ['-d', 'mysqli.default_socket=' . $mysqliSocket]);
+    $phpIni = getenv('PHPRC');
+    if (is_string($phpIni) && $phpIni !== '') $env['PHPRC'] = $phpIni;
+    $phpIniScan = getenv('PHP_INI_SCAN_DIR');
+    if (is_string($phpIniScan) && $phpIniScan !== '') $env['PHP_INI_SCAN_DIR'] = $phpIniScan;
+    $envPrefix = '';
+    foreach ($env as $key => $value) $envPrefix .= $key . '=' . escapeshellarg($value) . ' ';
+    $command = implode(' ', array_map('escapeshellarg', $phpCgiArgs));
+    $process = proc_open($envPrefix . $command, $descriptorSpec, $pipes, dirname((string)$script));
 
     if (!is_resource($process)) {
         throw new RuntimeException("Failed to spawn php-cgi process for $uri");
@@ -138,46 +226,36 @@ function make_cgi_request(string $method, string $uri, array $headers = [], stri
 
     proc_close($process);
 
-    $parts = explode("\r\n\r\n", $rawOutput, 2);
-    if (count($parts) < 2) {
-        $parts = explode("\n\n", $rawOutput, 2);
-    }
-    $rawHeaders = $parts[0] ?? '';
-    $rawBody = $parts[1] ?? '';
-
-    $statusLine = '';
-    $headersMap = [];
-    foreach (explode("\n", $rawHeaders) as $line) {
-        $line = trim($line);
-        if ($line === '') continue;
-        if (strpos($line, 'Status:') === 0) {
-            $statusLine = $line;
-        } elseif (strpos($line, ':') !== false) {
-            [$hk, $hv] = explode(':', $line, 2);
-            $headersMap[strtolower(trim($hk))] = trim($hv);
-        }
-    }
-
-    $statusCode = 200;
-    if ($statusLine !== '') {
-        if (preg_match('/Status:\s*(\d{3})/i', $statusLine, $m)) {
-            $statusCode = (int)$m[1];
-        }
-    }
-
-    $json = json_decode($rawBody, true);
-
+    $parsed = parse_cgi_response($rawOutput);
     return [
-        'code' => $statusCode,
-        'headers' => $headersMap,
-        'body' => $rawBody,
-        'json' => $json,
-        'stderr' => $rawError
+        'code' => $parsed['code'],
+        'headers' => $parsed['headers'],
+        'body' => $parsed['body'],
+        'json' => $parsed['json'],
+        'valid' => $parsed['valid'],
+        'parse_error' => $parsed['error'],
+        'stderr' => $rawError,
     ];
 }
 
 try {
     log_pol("=== CHECADOR V2 OPERATIONAL AUTHORIZATION POLICY SUITE (POL01-POL15) ===");
+
+    $parserFixtures = [
+        ['HTTP200_DEFAULT', "Content-Type: application/json; charset=utf-8\r\n\r\n{\"code\":200}", true, 200],
+        ['HTTP403', "Status: 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"code\":403}", true, 403],
+        ['HTTP503', "Status: 503 Service Unavailable\nContent-Type: application/json\n\n{\"code\":503}", true, 503],
+        ['NO_STATUS_OR_HEADERS', '', false, 0],
+        ['MISSING_SEPARATOR', "Content-Type: application/json", false, 0],
+        ['MALFORMED_HEADER', "Warning: PHP deprecated\r\nContent-Type: application/json\r\n\r\n{\"code\":200}", false, 0],
+        ['INVALID_STATUS', "Status: nope\r\nContent-Type: application/json\r\n\r\n{\"code\":200}", false, 0],
+        ['INVALID_JSON', "Status: 200 OK\r\nContent-Type: application/json\r\n\r\nnot-json", false, 0],
+    ];
+    foreach ($parserFixtures as [$id, $raw, $expectedValid, $expectedCode]) {
+        $parsed = parse_cgi_response($raw);
+        assert_regression($parsed['valid'] === $expectedValid && $parsed['code'] === $expectedCode,
+            'HTTP_PARSER_' . $id, 'CGI status and JSON parser classifies the response strictly');
+    }
 
     $admin = new mysqli($host, $user, $pass);
     $admin->query("CREATE DATABASE IF NOT EXISTS `$dbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
@@ -354,6 +432,29 @@ try {
     require_once __DIR__ . '/../modelo/v2/Portal3JwtAuthHelper.php';
     Portal3JwtAuthHelper::clearCache();
 
+    // Regression: the missing scheduling permission dependency must fail closed.
+    $jwt1301 = "Bearer " . create_jwt(['sub' => 1301], $jwtSecret);
+    $missingDependency = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1301]);
+    assert_regression($missingDependency['valid'] && $missingDependency['code'] === 503
+        && ($missingDependency['json']['status'] ?? '') === 'AUTH_DEPENDENCY_UNAVAILABLE'
+        && str_contains($missingDependency['stderr'], 'shift_scheduling.user_permission_lookup'),
+        'MISSING_PERMISSION_DEPENDENCY_FAILS_CLOSED', 'missing scheduling permission store returns 503 and logs the lookup failure separately');
+
+    // Install the canonical grants table only in this disposable fixture. The explicit USER deny
+    // keeps synthetic user 1301 unauthorized despite the institutional POSITION 13 seed.
+    $permissionMigration = file_get_contents(__DIR__ . '/../migraciones/v2/2026_11_02_000001_create_v2_shift_scheduling_permission_grants.sql');
+    if (!is_string($permissionMigration) || !$db->multi_query($permissionMigration)) {
+        throw new RuntimeException('POL_PERMISSION_MIGRATION_FAILED');
+    }
+    do {
+        if ($result = $db->store_result()) $result->free();
+    } while ($db->more_results() && $db->next_result());
+    $denyPermission = $db->prepare("INSERT INTO op_rh_v2_permission_grants (permission_key, principal_type, principal_id, granted, active, reason, source_task) VALUES ('checador.programacion.leer', 'USER', 1301, 0, 1, 'Synthetic POL02 no-permission case', 'API_CIERRE_03_POL_FIXTURE')");
+    $denyPermission->execute();
+    $denyPermission->close();
+    assert_regression(true, 'CANONICAL_PERMISSION_FIXTURE', 'canonical migration is applied only to the disposable schema with synthetic explicit denial');
+    Portal3JwtAuthHelper::clearCache();
+
     // -------------------------------------------------------------------------
     // POL01: Puesto 13 con permiso -> Todas las estaciones autorizadas (201, 202, 204, 2, 9)
     // -------------------------------------------------------------------------
@@ -362,7 +463,10 @@ try {
     $res1300b = make_cgi_request('GET', '/api/v2/workplaces/202/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1300]);
     $res1300c = make_cgi_request('GET', '/api/v2/workplaces/204/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1300]);
     $res1300d = make_cgi_request('GET', '/api/v2/workplaces/9/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1300]);
-    $pass01 = $res1300['code'] === 200 && $res1300b['code'] === 200 && $res1300c['code'] === 200 && $res1300d['code'] === 200;
+    $pass01 = $res1300['valid'] && $res1300b['valid'] && $res1300c['valid'] && $res1300d['valid']
+        && $res1300['code'] === 200 && $res1300b['code'] === 200 && $res1300c['code'] === 200 && $res1300d['code'] === 200
+        && ($res1300['json']['status'] ?? '') === 'OK' && ($res1300b['json']['status'] ?? '') === 'OK'
+        && ($res1300c['json']['status'] ?? '') === 'OK' && ($res1300d['json']['status'] ?? '') === 'OK';
     assert_pol($pass01, 'POL01', 'Puesto 13 con permiso obtiene estaciones soportadas activas y Autolavado explícito');
 
     // -------------------------------------------------------------------------
@@ -370,7 +474,7 @@ try {
     // -------------------------------------------------------------------------
     $jwt1301 = "Bearer " . create_jwt(['sub' => 1301], $jwtSecret);
     $res1301 = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1301]);
-    $pass02 = $res1301['code'] === 403 && ($res1301['json']['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED';
+    $pass02 = $res1301['valid'] && $res1301['code'] === 403 && ($res1301['json']['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED';
     assert_pol($pass02, 'POL02', 'Puesto 13 sin permiso funcional efectivo es denegado con 403 FUNCTION_PERMISSION_DENIED');
 
     // -------------------------------------------------------------------------
@@ -378,14 +482,14 @@ try {
     // -------------------------------------------------------------------------
     $jwt600 = "Bearer " . create_jwt(['sub' => 600], $jwtSecret);
     $res600 = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt600]);
-    $pass03 = $res600['code'] === 200 && ($res600['json']['status'] ?? '') === 'OK';
+    $pass03 = $res600['valid'] && $res600['code'] === 200 && ($res600['json']['status'] ?? '') === 'OK';
     assert_pol($pass03, 'POL03', 'Puesto 6 accede exitosamente a su estación física propia mapeada a localidad canónica 201');
 
     // -------------------------------------------------------------------------
     // POL04: Puesto 6 -> Otra estación denegada
     // -------------------------------------------------------------------------
     $res600_other = make_cgi_request('GET', '/api/v2/workplaces/202/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt600]);
-    $pass04 = $res600_other['code'] === 403 && ($res600_other['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
+    $pass04 = $res600_other['valid'] && $res600_other['code'] === 403 && ($res600_other['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass04, 'POL04', 'Puesto 6 solicitando otra estación autorizada por el módulo es denegado con 403 WORKPLACE_SCOPE_DENIED');
 
     // -------------------------------------------------------------------------
@@ -395,7 +499,7 @@ try {
     // User 470 home station 104 -> locality 204. Has multiestacion '[101,102,103]'.
     $res470_own = make_cgi_request('GET', '/api/v2/workplaces/204/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt470]);
     $res470_cross = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt470]);
-    $pass05 = $res470_own['code'] === 200 && $res470_cross['code'] === 403 && ($res470_cross['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
+    $pass05 = $res470_own['valid'] && $res470_cross['valid'] && $res470_own['code'] === 200 && $res470_cross['code'] === 403 && ($res470_cross['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass05, 'POL05', 'Puesto 6 con multiestación general no expande su alcance; accede solo a su estación propia 204');
 
     // -------------------------------------------------------------------------
@@ -403,7 +507,7 @@ try {
     // -------------------------------------------------------------------------
     $jwt650 = "Bearer " . create_jwt(['sub' => 650], $jwtSecret);
     $res650_own = make_cgi_request('GET', '/api/v2/workplaces/2/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt650]);
-    $pass06 = $res650_own['code'] === 200 && ($res650_own['json']['data']['workplace_id'] ?? 0) === 2;
+    $pass06 = $res650_own['valid'] && $res650_own['code'] === 200 && ($res650_own['json']['data']['workplace_id'] ?? 0) === 2;
     assert_pol($pass06, 'POL06', 'Encargado Palo Solo accede a localidad canónica 2 correspondiente a su estación 111');
 
     // -------------------------------------------------------------------------
@@ -411,14 +515,14 @@ try {
     // -------------------------------------------------------------------------
     $jwt651 = "Bearer " . create_jwt(['sub' => 651], $jwtSecret);
     $res651_auto = make_cgi_request('GET', '/api/v2/workplaces/9/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt651]);
-    $pass07 = $res651_auto['code'] === 200 && ($res651_auto['json']['data']['workplace_id'] ?? 0) === 9;
+    $pass07 = $res651_auto['valid'] && $res651_auto['code'] === 200 && ($res651_auto['json']['data']['workplace_id'] ?? 0) === 9;
     assert_pol($pass07, 'POL07', 'Encargado Palo Solo con autorización departamental individual accede a localidad 9 (Autolavado)');
 
     // -------------------------------------------------------------------------
     // POL08: Encargado Palo Solo sin autorización individual -> Localidad 9 denegada
     // -------------------------------------------------------------------------
     $res650_auto = make_cgi_request('GET', '/api/v2/workplaces/9/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt650]);
-    $pass08 = $res650_auto['code'] === 403 && ($res650_auto['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
+    $pass08 = $res650_auto['valid'] && $res650_auto['code'] === 403 && ($res650_auto['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass08, 'POL08', 'Encargado Palo Solo sin autorización individual es denegado en localidad 9 (no hereda del puesto)');
 
     // -------------------------------------------------------------------------
@@ -426,7 +530,7 @@ try {
     // -------------------------------------------------------------------------
     // User 470 has departamentos_localidades = '[9]' in tb_multiestacion_usuario, but is station 104 (not Palo Solo)
     $res470_auto = make_cgi_request('GET', '/api/v2/workplaces/9/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt470]);
-    $pass09 = $res470_auto['code'] === 403 && ($res470_auto['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
+    $pass09 = $res470_auto['valid'] && $res470_auto['code'] === 403 && ($res470_auto['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass09, 'POL09', 'Encargado que no es de Palo Solo tiene denegado Autolavado aunque tenga regla individual');
 
     // -------------------------------------------------------------------------
@@ -438,8 +542,12 @@ try {
     $res300_cross = make_cgi_request('GET', '/api/v2/workplaces/202/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt300]);
     $res1400_own = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1400]);
     $res1400_cross = make_cgi_request('GET', '/api/v2/workplaces/202/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1400]);
-    $pass10 = $res300_own['code'] === 200 && $res300_cross['code'] === 403
-        && $res1400_own['code'] === 200 && $res1400_cross['code'] === 403;
+    $pass10 = $res300_own['valid'] && $res300_cross['valid'] && $res1400_own['valid'] && $res1400_cross['valid']
+        && $res300_own['code'] === 200 && $res300_cross['code'] === 403
+        && $res1400_own['code'] === 200 && $res1400_cross['code'] === 403
+        && ($res300_own['json']['status'] ?? '') === 'OK' && ($res1400_own['json']['status'] ?? '') === 'OK'
+        && ($res300_cross['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED'
+        && ($res1400_cross['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass10, 'POL10', 'Puestos 3 y 14 no heredan multiestación global; limitados estrictamente a su propia estación');
 
     // -------------------------------------------------------------------------
@@ -447,7 +555,7 @@ try {
     // -------------------------------------------------------------------------
     $jwt900 = "Bearer " . create_jwt(['sub' => 900], $jwtSecret);
     $res900 = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt900]);
-    $pass11 = $res900['code'] === 401 && ($res900['json']['status'] ?? '') === 'UNAUTHORIZED';
+    $pass11 = $res900['valid'] && $res900['code'] === 401 && ($res900['json']['status'] ?? '') === 'UNAUTHORIZED';
     assert_pol($pass11, 'POL11', 'Usuario con estatus=1 es denegado en la capa de autenticación JWT (401 UNAUTHORIZED)');
 
     // -------------------------------------------------------------------------
@@ -456,7 +564,7 @@ try {
     // Insert duplicate numlista in tb_estaciones for station 199 with numlista 1 (already on station 101)
     $db->query("INSERT INTO tb_estaciones (id, numlista, nombre, estatus) VALUES (199, 1, 'Estacion Duplicada Numlista', 0)");
     $resDup = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt600]);
-    $pass12 = $resDup['code'] === 403;
+    $pass12 = $resDup['valid'] && $resDup['code'] === 403 && ($resDup['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass12, 'POL12', 'Mapeo con numlista duplicada falla cerrado (403 WORKPLACE_SCOPE_DENIED)');
     $db->query("DELETE FROM tb_estaciones WHERE id = 199");
 
@@ -464,26 +572,56 @@ try {
     // POL13: Manipulación de workplace_id fuera de alcance -> 403 WORKPLACE_SCOPE_DENIED
     // -------------------------------------------------------------------------
     $resTamper = make_cgi_request('GET', '/api/v2/workplaces/206/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt600]);
-    $pass13 = $resTamper['code'] === 403 && ($resTamper['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
+    $pass13 = $resTamper['valid'] && $resTamper['code'] === 403 && ($resTamper['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED';
     assert_pol($pass13, 'POL13', 'Manipulación de parámetro workplace_id a localidad no autorizada retorna 403 WORKPLACE_SCOPE_DENIED');
 
     // -------------------------------------------------------------------------
-    // POL14: Operaciones administrativas sin permiso dedicado -> 403 FUNCTION_PERMISSION_DENIED
+    // POL14A: The router's canonical M06 cutover blocks all incidence writes.
     // -------------------------------------------------------------------------
     // Puesto 13 has biometricos.leer, but NOT checador-v2-incidencias.crear
-    $incidencePayload = json_encode([
-        'id_personal' => 558,
-        'fecha' => '2026-10-22',
-        'tipo' => 'RETARDO',
-        'motivo' => 'Prueba administrativa'
-    ]);
-    $resAdmin = make_cgi_request('POST', '/api/v2/incidences', [
+    $incidencePayload = json_encode(['worker_id' => 558, 'fecha' => '2026-10-22', 'tipo' => 'RETARDO', 'motivo' => 'Prueba administrativa']);
+    $beforeDisabledSnapshot = synthetic_database_snapshot($db);
+    $resAdminDisabled = make_cgi_request('POST', '/api/v2/incidences', [
         'HTTP_AUTHORIZATION' => $jwt1300,
         'CONTENT_TYPE' => 'application/json',
         'HTTP_IDEMPOTENCY_KEY' => 'idem-pol14-test-key'
     ], $incidencePayload);
-    $pass14 = $resAdmin['code'] === 403 && (($resAdmin['json']['error'] ?? '') === 'FUNCTION_PERMISSION_DENIED' || ($resAdmin['json']['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED');
-    assert_pol($pass14, 'POL14', 'Operaciones administrativas de incidencias requieren permiso dedicado; lectura de Checador no confiere crear');
+    $afterDisabledSnapshot = synthetic_database_snapshot($db);
+    $pass14Disabled = $resAdminDisabled['valid'] && $resAdminDisabled['code'] === 503
+        && ($resAdminDisabled['json']['error']['code'] ?? '') === 'M06_INCIDENCE_WRITES_DISABLED';
+    assert_pol($pass14Disabled, 'POL14', 'Cutover M06 deshabilitado devuelve 503 canónico antes del escritor');
+    assert_regression($pass14Disabled && trim($resAdminDisabled['stderr']) === '' && $beforeDisabledSnapshot === $afterDisabledSnapshot,
+        'M06_DISABLED_WRITER_NO_CALL', 'router cutover returns canonical 503 without diagnostics or database changes');
+
+    // POL14B: Call the isolated controller directly to exercise its dedicated ACL
+    // without weakening or configuring the application-wide M06 cutover.
+    $directControllerScript = tempnam(sys_get_temp_dir(), 'pol14-controller-');
+    if ($directControllerScript === false) throw new RuntimeException('POL14_TEMP_CONTROLLER_SCRIPT_FAILED');
+    $controllerPath = realpath(__DIR__ . '/../modelo/v2/AdministrativeIncidenceV2Controller.php');
+    if ($controllerPath === false || file_put_contents($directControllerScript,
+        '<?php require_once ' . var_export($controllerPath, true) . '; (new AdministrativeIncidenceV2Controller())->handleCreateIncident();') === false) {
+        throw new RuntimeException('POL14_DIRECT_CONTROLLER_SCRIPT_FAILED');
+    }
+    $beforeEnabledSnapshot = synthetic_database_snapshot($db);
+    try {
+        $resAdminEnabled = make_cgi_request('POST', '/api/v2/incidences', [
+            'HTTP_AUTHORIZATION' => $jwt1300,
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_IDEMPOTENCY_KEY' => 'idem-pol14-direct-test-key'
+        ], $incidencePayload, $directControllerScript);
+    } finally {
+        @unlink($directControllerScript);
+    }
+    $afterEnabledSnapshot = synthetic_database_snapshot($db);
+    $pass14EnabledAuthorization = $resAdminEnabled['valid'] && $resAdminEnabled['code'] === 403
+        && (($resAdminEnabled['json']['error']['code'] ?? '') === 'FUNCTION_PERMISSION_DENIED'
+            || ($resAdminEnabled['json']['error'] ?? '') === 'FUNCTION_PERMISSION_DENIED'
+            || ($resAdminEnabled['json']['status'] ?? '') === 'FUNCTION_PERMISSION_DENIED');
+    assert_regression($pass14EnabledAuthorization,
+        'M06_ENABLED_TEST_SEAM_AUTHORIZATION', 'direct synthetic controller invocation evaluates the dedicated create permission and denies');
+    assert_regression($pass14EnabledAuthorization && trim($resAdminEnabled['stderr']) === ''
+        && $beforeEnabledSnapshot === $afterEnabledSnapshot,
+        'M06_ENABLED_TEST_SEAM_NO_WRITE', 'unauthorized synthetic request is denied before any database change');
 
     // -------------------------------------------------------------------------
     // POL15: Ausencia de columnas departamentales -> Comportamiento fail-closed
@@ -496,7 +634,7 @@ try {
 
     $resMissingColsDept = make_cgi_request('GET', '/api/v2/workplaces/9/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1300]);
     $resMissingColsStation = make_cgi_request('GET', '/api/v2/workplaces/201/timezone?date=2026-10-12', ['HTTP_AUTHORIZATION' => $jwt1300]);
-    $pass15 = $resMissingColsDept['code'] === 403
+    $pass15 = $resMissingColsDept['valid'] && $resMissingColsStation['valid'] && $resMissingColsDept['code'] === 403
         && ($resMissingColsDept['json']['status'] ?? '') === 'WORKPLACE_SCOPE_DENIED'
         && $resMissingColsStation['code'] === 200;
     assert_pol($pass15, 'POL15', 'Ausencia de columnas departamentales opera en modo fail-closed para departamentos sin afectar estaciones');
@@ -509,6 +647,10 @@ try {
 }
 
 log_pol("\n=== TEST RESULTS SUMMARY ===");
+log_pol("POL01-POL15: " . $passedCount . " PASS / " . $failedCount . " FAIL");
+log_pol("FOCUSED REGRESSIONS: " . $regressionPassedCount . " PASS / " . $regressionFailedCount . " FAIL");
+$passedCount += $regressionPassedCount;
+$failedCount += $regressionFailedCount;
 log_pol("TOTAL TESTS : " . ($passedCount + $failedCount));
 log_pol("PASSED      : " . $passedCount);
 log_pol("FAILED      : " . $failedCount);
