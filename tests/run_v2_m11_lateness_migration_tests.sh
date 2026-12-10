@@ -28,6 +28,7 @@ SQL
 before=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e 'SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE id=1')
 mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" m11_synthetic < migraciones/v2/2026_12_02_000001_add_administrative_lateness_provenance.sql
 mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" m11_synthetic < migraciones/v2/2026_12_03_000001_add_m11_temporal_attendance_status.sql
+mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" m11_synthetic < migraciones/v2/2026_12_07_000001_add_incidence_authorization_policy_provenance.sql
 after=$(mariadb --no-defaults -uroot --socket="$TROOT/mysql.sock" -N -B m11_synthetic -e 'SELECT * FROM op_rh_v2_evaluaciones_administrativas WHERE id=1')
 [[ "$after" == "$(printf '%s\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL\tNULL' "$before")" ]]
 echo HISTORICAL_ROW_AND_NULL_COLUMNS=PASS

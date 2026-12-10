@@ -21,7 +21,18 @@ $cmd=str_replace("\0",' ',(string)file_get_contents('/proc/'.$pid.'/cmdline'));
 if ($pid<2 || !str_contains($cmd,'--datadir='.$root.'/data') || !str_contains($cmd,'--socket='.$socket)
     || !str_contains($cmd,'--skip-networking') || !str_contains($cmd,'--port=0')) throw new RuntimeException('M11_TEST_PROCESS_INVALID');
 
-$db->query("INSERT INTO op_rh_v2_attendance_policy_versions (workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,incidence_deadline_days,actor_portal_user_id,source,idempotency_key) VALUES (1,1,'2026-01-01','UTC',20,5,1,'TEST','m11-classifier-1'),(1,2,'2026-11-02','UTC',0,5,1,'TEST','m11-classifier-2')");
+$incidenceRules = json_encode([
+    'AUTHORIZED_LATENESS' => true, 'AUTHORIZED_EARLY_DEPARTURE' => true,
+    'VACATION' => true, 'PERMISSION' => true, 'DISABILITY' => true, 'OFFICIAL_MISSION' => true,
+], JSON_THROW_ON_ERROR);
+$stmtPolicy = $db->prepare("INSERT INTO op_rh_v2_attendance_policy_versions
+    (workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,incidence_deadline_days,
+     incidence_authorization_rules_json,actor_portal_user_id,source,idempotency_key)
+    VALUES (1,1,'2026-01-01','UTC',20,5,?,1,'TEST','m11-classifier-1'),
+           (1,2,'2026-11-02','UTC',0,5,?,1,'TEST','m11-classifier-2')");
+$stmtPolicy->bind_param('ss', $incidenceRules, $incidenceRules);
+$stmtPolicy->execute();
+$stmtPolicy->close();
 $db->query("INSERT INTO op_rh_v2_dispositivos (id,uuid_dispositivo,id_estacion,nombre) VALUES (1,'test-device',1,'test')");
 $db->query("INSERT INTO op_rh_v2_marcaciones_crudas (id,event_uuid,id_dispositivo,id_estacion_resuelta,referencia_externa_personal,id_personal_resuelto,source_timestamp_raw,ocurrido_at_utc,recibido_at_utc) VALUES (1,'test-event',1,1,'test',1,'2026-11-01 06:35:00','2026-11-01 06:35:00',UTC_TIMESTAMP())");
 $db->query("INSERT INTO op_rh_v2_pareos_segmentos (id,id_pareo_jornada,ordinal_segmento,id_marcacion_entrada,estado_segmento) VALUES (1,1,1,1,'PARTIAL_MISSING_OUT')");
@@ -75,7 +86,7 @@ $db->query("INSERT INTO op_rh_v2_incidencias_maestro (id,uuid_incidencia,id_pers
 $db->query("INSERT INTO op_rh_v2_incidencias_revisiones (id,id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id) VALUES (1,1,1,'PENDING_APPROVAL',10)");
 $pendingJustification=$classifier->persistUnderWorkerLock(1,1,1,'2026-11-01');
 $check($pendingJustification['is_existing'] && $pendingJustification['estado_retardo_automatico']==='RETARDO','pending justification does not erase lateness');
-$db->query("INSERT INTO op_rh_v2_incidencias_revisiones (id,id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id) VALUES (2,1,2,'ACTIVE',10,11)");
+$db->query("INSERT INTO op_rh_v2_incidencias_revisiones (id,id_incidencia_maestro,revision_numero,estado_revision,motivo,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11) VALUES (2,1,2,'ACTIVE','Synthetic approved lateness authorization',10,11,1)");
 $db->query("UPDATE op_rh_v2_incidencias_maestro SET estado_actual='ACTIVE',revision_actual=2 WHERE id=1");
 $staleCount=(int)$db->query('SELECT COUNT(*) n FROM op_rh_v2_evaluaciones_administrativas')->fetch_assoc()['n'];
 try { $classifier->persistUnderWorkerLock(1,1,1,'2026-11-01'); throw new RuntimeException('STALE_CONTEXT_ACCEPTED'); }
