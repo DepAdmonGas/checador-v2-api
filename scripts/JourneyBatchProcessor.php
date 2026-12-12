@@ -146,7 +146,7 @@ final class JourneyBatchProcessor
                     static fn(mixed $value): bool => self::safeFailureDomainCode($value) !== null
                 ));
                 $preflight = [
-                    'reason' => self::safeFailureDomainCode($reason) ?? 'UNKNOWN_PLAN_REASON',
+                    'reason' => $reason === 'BLOCKED' ? 'BLOCKED' : (self::safeFailureDomainCode($reason) ?? 'UNKNOWN_PLAN_REASON'),
                     'blockers' => $blockers,
                 ];
             }

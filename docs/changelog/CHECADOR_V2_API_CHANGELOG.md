@@ -1664,3 +1664,9 @@
 - **Runner secundario antiguo:** `run_v2_m11_policy_http_tests.sh` falló dos expectativas de transferencia del escritor M11 y su subfixture B02 no crea `op_rh_v2_marcaciones_intentos_auditoria`. La suite mantenida `run_v2_f02_m11_http_1011.sh` pasó. No se modificó el runner secundario ni se usó para ocultar fallos.
 - **Límites:** Architecture Freeze conserva SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`. No hubo acceso a PREPROD/Plesk, datos reales, migraciones institucionales, integración ni despliegue.
 - **Archivos:** `modelo/v2/WorkplaceTimezoneReadV2Controller.php`, `tests/v2_operational_authorization_policy_tests.php` y este changelog.
+
+## 2026-12-11 — CHECADOR-STABILITY-03B: diagnóstico de preflight
+
+- `JourneyBatchProcessor::failureDiagnostic()` conserva el motivo explícito `BLOCKED` en el diagnóstico de preflight; los demás motivos siguen sujetos a la lista de códigos seguros. Los bloqueos específicos se preservan y los datos no reconocidos siguen sanitizados. No cambia la decisión de J1, el procesamiento, el reintento ni el código de salida.
+- Contadores batch: `processed` cuenta resultados de la página actual, sin afirmar que se ejecutaron correctamente ni que sean trabajadores únicos. `blocked_in_cycle` acumula en el ciclo los estados `BLOCKED` y `RETRY_NEXT_CYCLE`; `ready_in_cycle` acumula `READY`. `retry_next_cycle` cuenta solo `RETRY_NEXT_CYCLE` en la página actual, por lo que está incluido en la contribución de esa página a bloqueados y no debe sumarse a ese acumulado. Los acumulados reinician al comenzar otro ciclo después de alcanzar el fin del cursor; el estado se conserva en el checkpoint de ejecución.
+- Pruebas: batch 31/31; plan J1 26/26; principal SERVICE 28/28; entorno CLI 28/28; Comodines CLI aislado PASS, con denegación, salida 2, checkpoint y replay; PHP lint y diff check PASS. Sin cambios de J1, permisos, timer, datos institucionales ni migraciones.

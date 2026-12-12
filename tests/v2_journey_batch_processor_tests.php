@@ -33,6 +33,17 @@ $wrapped = new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT', 0, $preflig
 $diagnostic = JourneyBatchProcessor::failureDiagnostic($wrapped,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
 check($diagnostic['stage']==='batch_preflight'&&$diagnostic['worker']===565&&$diagnostic['station']===1&&$diagnostic['date']==='2026-12-04','failure diagnostic retains stage and candidate identity');
 check($diagnostic['domain_code']==='J1_WINDOW_NOT_CLOSED'&&$diagnostic['preflight']['blockers']===['J1_WINDOW_NOT_CLOSED'],'typed preflight reason and blockers are retained');
+$blockers=['J1_POSSIBLE_CROSS_JOURNEY_COMPETITION','J1_ACTIVE_REVISION_COMPETITION','J1_PRIOR_OPEN_LATE_EXIT_OWNS_CANDIDATE'];
+$blockedPreview=['plan'=>['eligible_for_writer'=>false,'reason'=>'BLOCKED','blockers'=>$blockers]];
+$blockedResult=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-11-30']],static function () use ($blockedPreview) {
+    try { JourneyBatchProcessor::requireExecutablePreview($blockedPreview); }
+    catch (JourneyBatchPreflightBlocked $e) { throw new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,$e); }
+});
+$blockedDiagnostic=$blockedResult[0]['diagnostic']??[];
+check(($blockedResult[0]['status']??null)==='RETRY_NEXT_CYCLE' && ($blockedDiagnostic['domain_code']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['reason']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['blockers']??null)===$blockers,'blocked preflight retains reason and all specific blockers through batch exception');
+$sensitive=new JourneyBatchPreflightBlocked(['reason'=>'password=secret','blockers'=>['J1_ACTIVE_REVISION_COMPETITION','SECRET_VALUE','password=secret']]);
+$sanitized=json_encode(JourneyBatchProcessor::failureDiagnostic(new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,$sensitive),[]));
+check(!str_contains($sanitized,'password=secret') && !str_contains($sanitized,'SECRET_VALUE') && str_contains($sanitized,'UNKNOWN_PLAN_REASON') && str_contains($sanitized,'J1_ACTIVE_REVISION_COMPETITION'),'unrecognized preflight data remains sanitized');
 $sqlFailure = new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,new mysqli_sql_exception('SELECT password=must-not-appear',1142));
 $sqlDiagnostic = JourneyBatchProcessor::failureDiagnostic($sqlFailure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
 $sqlJson = json_encode($sqlDiagnostic,JSON_THROW_ON_ERROR);
