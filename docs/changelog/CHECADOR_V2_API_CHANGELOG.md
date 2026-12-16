@@ -1695,3 +1695,12 @@
 - Pruebas: procesador 36/36; PHP lint de servicio/pruebas y `git diff --check` PASS. Sin escrituras de base de datos, migraciones ni cambios operativos.
 - Architecture Freeze sin cambios; SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`.
 - Archivos: `scripts/JourneyBatchProcessor.php`, `tests/v2_journey_batch_processor_tests.php` y este changelog.
+
+## 2026-12-16 — STABILITY-01B.2: visibilidad segura de triggers M06
+
+- El gate de esquema M06 conserva sus verificaciones de tablas y columnas, y valida los 21 triggers mediante `m06_required_trigger_count()`. La función SQL fija y sin parámetros consulta únicamente `INFORMATION_SCHEMA.TRIGGERS` y devuelve el conteo; cualquier trigger faltante, rutina no disponible o resultado incompleto mantiene el bloqueo fail-closed. El estado de esquemas históricos sin marcadores M06 permanece sin cambios.
+- Migración aditiva preparada localmente para instalar la rutina `SQL SECURITY DEFINER` y conceder sólo `EXECUTE` a `checador_motor_preprod@localhost`; rollback acotado. La rutina debe ser creada por una cuenta administradora con visibilidad de los triggers. No se concedió `TRIGGER`, DML o DDL al motor y la migración no fue aplicada en PREPROD.
+- Reproducción y regresiones aisladas: MariaDB 11.8.8 local con `skip_networking=1`, datadir/socket en `/tmp`, cuenta sintética restringida; 20/20 aserciones PASS. Incluye identidad efectiva de la cuenta de prueba, esquema completo y parcial, trigger/tabla/columna ausente, rutina ausente, esquema histórico, metadatos ocultos y denegación de creación/eliminación de triggers. No se obtuvo una imagen local MariaDB 10.11.19; su comportamiento se confirma en las notas oficiales desde 10.11.16 (MDEV-37474), pero el ensayo local no fue con esa versión exacta.
+- Portal3 permanece sin cambios: sus servicios de responsabilidad M06 verifican tablas/columnas, no `INFORMATION_SCHEMA.TRIGGERS`; el diagnóstico general de auditoría enumera triggers y puede mostrar una lista incompleta bajo metadatos restringidos. No es un gate operativo de autorización y queda como observación de lectura, fuera del alcance.
+- PHP lint, `bash -n` y `git diff --check` PASS. PREPROD no fue consultado; no hubo escrituras reales, despliegue ni cambios en J1/J2. Architecture Freeze conserva SHA-256 `87bf3e714f7358cbdace5c4f099573d77d9ecb9033328c706df5c5295304fd85`.
+- Archivos: `modelo/v2/journey/AdministrativeEvaluationService.php`, migración y rollback M06 del probe, suite y runner aislados M06, y este changelog.

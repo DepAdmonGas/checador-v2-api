@@ -1054,14 +1054,13 @@ class AdministrativeEvaluationService {
                 'trg_m06_auth_evidence_no_delete', 'trg_m06_auth_link_no_update',
                 'trg_m06_auth_link_no_delete',
             ];
-            $quotedTriggers = "'" . implode("','", array_map($this->db->real_escape_string(...), $requiredTriggers)) . "'";
-            $triggerResult = $this->db->query("SELECT TRIGGER_NAME FROM INFORMATION_SCHEMA.TRIGGERS
-                WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ($quotedTriggers)");
+            // MariaDB 10.11.16+ may hide trigger metadata from SELECT-only users.
+            // This fixed, read-only definer function returns only this allowlist's count.
+            $triggerResult = $this->db->query('SELECT m06_required_trigger_count() AS trigger_count');
             if (!$triggerResult) return -1;
-            $triggers = [];
-            while ($row = $triggerResult->fetch_assoc()) $triggers[(string)$row['TRIGGER_NAME']] = true;
+            $triggerCount = (int)($triggerResult->fetch_assoc()['trigger_count'] ?? -1);
             $triggerResult->free();
-            foreach ($requiredTriggers as $trigger) if (empty($triggers[$trigger])) return -1;
+            if ($triggerCount !== count($requiredTriggers)) return -1;
 
             return 1;
         } catch (Throwable) {
