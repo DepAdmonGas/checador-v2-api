@@ -347,20 +347,22 @@ $defaultRules = [
     ['type'=>'VACATION','requires_direction_approval'=>true],
     ['type'=>'PERMISSION','requires_direction_approval'=>true],
     ['type'=>'DISABILITY','requires_direction_approval'=>true],
-    ['type'=>'OFFICIAL_MISSION','requires_direction_approval'=>true],
 ];
 $managerRulesBody=['workplace_id'=>$localityA,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>12,'incidence_deadline_days'=>4,'possible_absence_threshold_minutes'=>55,'early_entry_allowed_minutes'=>3,'duplicate_punch_window_minutes'=>6,'exit_priority_window_minutes'=>80,'incidence_authorization_rules'=>$defaultRules];
 $managerRulesDenied=$request('POST',$policyUri,$managerRulesBody,$tokenA,'t11-manager-cannot-configure-rules');
 $assert($managerRulesDenied['status']===403 && ($managerRulesDenied['json']['error']['code']??'')==='FUNCTION_PERMISSION_DENIED','position 6 cannot configure incidence authorization rules despite M11 edit permission');
-$duplicateRules=$defaultRules;$duplicateRules[5]['type']='VACATION';
+$duplicateRules=$defaultRules;$duplicateRules[4]['type']='VACATION';
 $invalidRulesBody=$managerRulesBody;$invalidRulesBody['incidence_authorization_rules']=$duplicateRules;
 $invalidRules=$request('POST',$policyUri,$invalidRulesBody,$tokenA,'t11-invalid-duplicate-rules');
 $assert($invalidRules['status']===400 && ($invalidRules['json']['error']['code']??'')==='INVALID_INCIDENCE_AUTHORIZATION_RULES','duplicate or incomplete canonical rule set is rejected before write');
+$retiredRulesBody=$managerRulesBody;$retiredRulesBody['incidence_authorization_rules']=array_merge($defaultRules,[['type'=>'OFFICIAL_MISSION','requires_direction_approval'=>true]]);
+$retiredRules=$request('POST',$policyUri,$retiredRulesBody,$jwt($director),'t11-retired-official-mission-rule');
+$assert($retiredRules['status']===400 && ($retiredRules['json']['error']['code']??'')==='INVALID_INCIDENCE_AUTHORIZATION_RULES','retired OFFICIAL_MISSION rule is rejected on new M11 policy writes');
 $directorBody=['workplace_id'=>$localityB,'effective_from_local_date'=>(new DateTimeImmutable($explicitDate))->modify('+1 day')->format('Y-m-d'),'retardo_tolerance_minutes'=>9,'incidence_deadline_days'=>3,'possible_absence_threshold_minutes'=>46,'early_entry_allowed_minutes'=>2,'duplicate_punch_window_minutes'=>4,'exit_priority_window_minutes'=>90,'incidence_authorization_rules'=>$defaultRules];
 $directorResponse=$request('POST',$policyUri,$directorBody,$jwt($director),'t11-director-station-b');
-$assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director && ($directorResponse['json']['data']['incidence_authorization_rules']??null)===['AUTHORIZED_LATENESS'=>false,'AUTHORIZED_EARLY_DEPARTURE'=>false,'VACATION'=>true,'PERMISSION'=>true,'DISABILITY'=>true,'OFFICIAL_MISSION'=>true],'authorized Direccion actor writes versioned canonical rules using its own grant and scope');
+$assert($directorResponse['status']===201 && ($directorResponse['json']['data']['workplace_id']??null)===$localityB && ($directorResponse['json']['data']['actor_portal_user_id']??null)===$director && ($directorResponse['json']['data']['incidence_authorization_rules']??null)===['AUTHORIZED_LATENESS'=>false,'AUTHORIZED_EARLY_DEPARTURE'=>false,'VACATION'=>true,'PERMISSION'=>true,'DISABILITY'=>true],'authorized Direccion actor writes versioned canonical active rules using its own grant and scope');
 $directorRead=$request('GET',$policyUri.'?workplace_id='.$localityB.'&effective_date='.rawurlencode($directorBody['effective_from_local_date']),null,$jwt($director));
-$assert($directorRead['status']===200 && ($directorRead['json']['data']['policy']['incidence_authorization_rules']['OFFICIAL_MISSION']??null)===true,'configured rules are returned by effective-date policy readback');
+$assert($directorRead['status']===200 && ($directorRead['json']['data']['policy']['incidence_authorization_rules']['DISABILITY']??null)===true && !array_key_exists('OFFICIAL_MISSION',$directorRead['json']['data']['policy']['incidence_authorization_rules']??[]),'configured active rules are returned by effective-date policy readback without OFFICIAL_MISSION');
 $auditCount=(int)$db->query("SELECT COUNT(*) total FROM op_rh_v2_m11_configuration_audit WHERE permission_key='checador.configuracion.incidencias_autorizacion.editar' AND action='INCIDENCE_RULES_VERSIONED'")->fetch_assoc()['total'];
 $assert($auditCount===1,'rule configuration is recorded in existing M11 audit table');
 $cutBaseUrl = rtrim((string) getenv('CHECADOR_TEST_HTTP_BASE_D'), '/');

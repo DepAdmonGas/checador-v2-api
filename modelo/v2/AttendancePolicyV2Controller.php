@@ -377,7 +377,7 @@ final class AttendancePolicyV2Controller
     /** @return array<string,bool>|null */
     private static function normalizeIncidenceAuthorizationRules(mixed $input): ?array
     {
-        $types = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION'];
+        $types = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY'];
         if (!is_array($input) || !array_is_list($input) || count($input) !== count($types)) return null;
         $result = [];
         foreach ($input as $entry) {
@@ -399,14 +399,20 @@ final class AttendancePolicyV2Controller
         if (!is_string($json) || $json === '') return null;
         $decoded = json_decode($json, true);
         if (!is_array($decoded) || array_is_list($decoded)) return null;
-        $types = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION'];
-        if (count($decoded) !== count($types)) return null;
+        $activeTypes = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY'];
+        $historicalTypes = ['AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'VACATION', 'PERMISSION', 'DISABILITY', 'OFFICIAL_MISSION'];
+        $count = count($decoded);
+        if ($count !== count($activeTypes) && $count !== count($historicalTypes)) return null;
         $ordered = [];
-        foreach ($types as $type) {
+        foreach ($activeTypes as $type) {
             if (!array_key_exists($type, $decoded) || !is_bool($decoded[$type])) return null;
             $ordered[$type] = $decoded[$type];
         }
-        foreach ($decoded as $key => $_) if (!in_array($key, $types, true)) return null;
+        if ($count === count($historicalTypes)) {
+            if (!array_key_exists('OFFICIAL_MISSION', $decoded) || !is_bool($decoded['OFFICIAL_MISSION'])) return null;
+            $ordered['OFFICIAL_MISSION'] = $decoded['OFFICIAL_MISSION'];
+        }
+        foreach ($decoded as $key => $_) if (!in_array($key, $historicalTypes, true)) return null;
         return $ordered;
     }
 

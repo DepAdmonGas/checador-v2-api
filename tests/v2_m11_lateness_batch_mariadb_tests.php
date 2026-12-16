@@ -53,6 +53,8 @@ foreach (['Pacific/Kiritimati','Pacific/Honolulu','America/Mexico_City','UTC','A
 }
 if (!$zone) throw new RuntimeException('SYNTHETIC_OPEN_WINDOW_TIMEZONE_UNAVAILABLE');
 $date=$local->format('Y-m-d'); $weekday=['LUNES','MARTES','MIERCOLES','JUEVES','VIERNES','SABADO','DOMINGO'][(int)$local->format('N')-1];
+$db->query("INSERT INTO tb_estaciones(numlista,nombre,estatus) VALUES(991000,'Synthetic unmapped station',0)");
+$unmappedPhysical=(int)$db->insert_id;
 $db->query("INSERT INTO tb_estaciones(numlista,nombre,estatus) VALUES(991001,'Synthetic M11',0)"); $physical=(int)$db->insert_id;
 $db->query("INSERT INTO op_rh_localidades(numlista,localidad,recuperacion_vapores) VALUES(991001,'Synthetic M11','')"); $station=(int)$db->insert_id;
 $db->query("INSERT INTO op_rh_personal(id,no_colaborador,id_estacion,nombre_completo,estado) VALUES(990001,990001,$station,'Synthetic worker',1)");
@@ -145,6 +147,70 @@ if(!$readCurrentApplication||empty($readCurrentApplication['effect_is_current'])
     ||$readAdminResult['possible_absence_threshold_seconds']!==($latestAdmin['umbral_posible_falta_segundos']===null?null:(int)$latestAdmin['umbral_posible_falta_segundos']))throw new RuntimeException('P07_ACTIVE_INCIDENCE_READ_PROJECTION_FAILED '.json_encode(['applications'=>$readIncidences,'administrative'=>$readAdminResult]));
 $readApplicationId=(int)$readCurrentApplication['application_id'];
 echo 'P07_ACTIVE_DAILY_READ_PASS '.json_encode(['application_id'=>$readApplicationId,'projection'=>$readCurrentApplication,'administrative'=>$readAdminResult]).PHP_EOL;
+
+// AUTH-03: the base M06 master has legacy id_estacion but no id_localidad.
+// Its writer stores canonical op_rh_localidades IDs in id_estacion. Keep that
+// value distinct from tb_estaciones IDs and exercise a foreign worker policy.
+// All rows are synthetic in this isolated DB.
+$masterLocalityColumns=(int)$db->query("SELECT COUNT(*) n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='op_rh_v2_incidencias_maestro' AND COLUMN_NAME='id_localidad'")->fetch_assoc()['n'];
+$resolvedPhysicalLocality=WorkplacePhysicalStationResolver::resolveCanonicalLocality($db,$physical);
+if ($masterLocalityColumns!==0 || $physical===$station || $resolvedPhysicalLocality!==$station) {
+    throw new RuntimeException('AUTH03_FIXTURE_DID_NOT_SEPARATE_PHYSICAL_AND_CANONICAL_LOCALITY_IDS');
+}
+$auth03WorkerId=990001;
+$auth03WorkplaceUuid='auth03-workplace-'.bin2hex(random_bytes(8));
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_maestro(uuid_incidencia,id_personal,id_estacion,tipo_incidencia,alcance_incidencia,fecha_inicio_local,fecha_fin_local,estado_actual,revision_actual) VALUES(?,?,?,'OFFICIAL_MISSION','WORKPLACE',?,?,'ACTIVE',1)");
+$stmt->bind_param('siiss',$auth03WorkplaceUuid,$auth03WorkerId,$station,$date,$date);$stmt->execute();$auth03WorkplaceMaster=(int)$stmt->insert_id;$stmt->close();
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,1,'ACTIVE',10,11,?,'Synthetic canonical workplace scope')");
+$stmt->bind_param('ii',$auth03WorkplaceMaster,$policyId);$stmt->execute();$auth03WorkplaceRevision=(int)$stmt->insert_id;$stmt->close();
+$auth03PhysicalUuid='auth03-physical-id-not-locality-'.bin2hex(random_bytes(8));
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_maestro(uuid_incidencia,id_personal,id_estacion,tipo_incidencia,alcance_incidencia,fecha_inicio_local,fecha_fin_local,estado_actual,revision_actual) VALUES(?,?,?,'OFFICIAL_MISSION','WORKPLACE',?,?,'ACTIVE',1)");
+$stmt->bind_param('siiss',$auth03PhysicalUuid,$auth03WorkerId,$physical,$date,$date);$stmt->execute();$auth03PhysicalMaster=(int)$stmt->insert_id;$stmt->close();
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,1,'ACTIVE',10,11,?,'Synthetic physical ID must not be treated as locality')");
+$stmt->bind_param('ii',$auth03PhysicalMaster,$policyId);$stmt->execute();$auth03PhysicalRevision=(int)$stmt->insert_id;$stmt->close();
+$auth03ForeignUuid='auth03-foreign-worker-'.bin2hex(random_bytes(8));
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_maestro(uuid_incidencia,id_personal,tipo_incidencia,alcance_incidencia,fecha_inicio_local,fecha_fin_local,estado_actual,revision_actual) VALUES(?,?,'PERMISSION','WORKER',?,?,'ACTIVE',1)");
+$stmt->bind_param('siss',$auth03ForeignUuid,$auth03WorkerId,$date,$date);$stmt->execute();$auth03ForeignMaster=(int)$stmt->insert_id;$stmt->close();
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,1,'ACTIVE',10,11,?,'Synthetic foreign locality')");
+$auth03ForeignPolicy=(int)$policy2['id'];$stmt->bind_param('ii',$auth03ForeignMaster,$auth03ForeignPolicy);$stmt->execute();$auth03ForeignRevision=(int)$stmt->insert_id;$stmt->close();
+$auth03Service=new \modelo\v2\journey\AdministrativeEvaluationService($db);
+$auth03Materialize=new ReflectionMethod($auth03Service,'materializeActiveIncidenceApplicationsForShift');
+$auth03Materialize->setAccessible(true);
+$auth03ShiftId=(int)$latestAdmin['id_jornada_programada'];
+$auth03Materialize->invoke($auth03Service,[
+    'id_jornada_programada'=>$auth03ShiftId,'id_personal'=>$auth03WorkerId,'id_estacion'=>$station,'fecha_jornada_local'=>$date,
+],['tipo_jornada'=>'SCHEDULED']);
+$auth03WorkplaceApps=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_incidencias_aplicaciones WHERE id_incidencia_revision=$auth03WorkplaceRevision AND id_jornada_programada=$auth03ShiftId")->fetch_assoc()['n'];
+$auth03PhysicalApps=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_incidencias_aplicaciones WHERE id_incidencia_revision=$auth03PhysicalRevision")->fetch_assoc()['n'];
+$auth03ForeignApps=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_incidencias_aplicaciones WHERE id_incidencia_revision=$auth03ForeignRevision")->fetch_assoc()['n'];
+if ($auth03WorkplaceApps!==1 || $auth03PhysicalApps!==0 || $auth03ForeignApps!==0) {
+    throw new RuntimeException('AUTH03_LOCALITY_SQL_SCOPE_FAILED '.json_encode(['physical_station_id'=>$physical,'canonical_locality_id'=>$station,'workplace_master_id_estacion'=>$station,'workplace_apps'=>$auth03WorkplaceApps,'physical_id_misbound_apps'=>$auth03PhysicalApps,'foreign_worker_apps'=>$auth03ForeignApps]));
+}
+$auth03NullUuid='auth03-workplace-null-locality-'.bin2hex(random_bytes(8));
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_maestro(uuid_incidencia,id_personal,id_estacion,tipo_incidencia,alcance_incidencia,fecha_inicio_local,fecha_fin_local,estado_actual,revision_actual) VALUES(?,?,NULL,'OFFICIAL_MISSION','WORKPLACE',?,?,'ACTIVE',1)");
+$stmt->bind_param('siss',$auth03NullUuid,$auth03WorkerId,$date,$date);$stmt->execute();$auth03NullMaster=(int)$stmt->insert_id;$stmt->close();
+$stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,1,'ACTIVE',10,11,?,'Synthetic WORKPLACE without canonical locality')");
+$stmt->bind_param('ii',$auth03NullMaster,$policyId);$stmt->execute();$auth03NullRevision=(int)$stmt->insert_id;$stmt->close();
+$auth03NullRejected=false;
+try {
+    $auth03Materialize->invoke($auth03Service,[
+        'id_jornada_programada'=>$auth03ShiftId,'id_personal'=>$auth03WorkerId,'id_estacion'=>$station,'fecha_jornada_local'=>$date,
+    ],['tipo_jornada'=>'SCHEDULED']);
+} catch (ReflectionException $e) {
+    throw $e;
+} catch (Throwable $e) {
+    $auth03NullRejected=$e->getMessage()==='INCIDENCE_WORKPLACE_SCOPE_INVALID';
+    if (!$auth03NullRejected) throw $e;
+}
+$auth03NullApps=(int)$db->query("SELECT COUNT(*) n FROM op_rh_v2_incidencias_aplicaciones WHERE id_incidencia_revision=$auth03NullRevision")->fetch_assoc()['n'];
+if (!$auth03NullRejected || $auth03NullApps!==0) throw new RuntimeException('AUTH03_WORKPLACE_NULL_LOCALITY_NOT_FAIL_CLOSED');
+foreach ([[$auth03WorkplaceMaster,$policyId],[$auth03PhysicalMaster,$policyId],[$auth03ForeignMaster,$auth03ForeignPolicy],[$auth03NullMaster,$policyId]] as [$auth03MasterToClose,$auth03PolicyToClose]) {
+    $stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,2,'CANCELLED',10,11,?,'Synthetic AUTH-03 test cleanup')");
+    $stmt->bind_param('ii',$auth03MasterToClose,$auth03PolicyToClose);$stmt->execute();$stmt->close();
+    $stmt=$db->prepare("UPDATE op_rh_v2_incidencias_maestro SET revision_actual=2,estado_actual='CANCELLED' WHERE id=?");
+    $stmt->bind_param('i',$auth03MasterToClose);$stmt->execute();$stmt->close();
+}
+echo 'AUTH03_LOCALITY_SQL_PASS '.json_encode(['master_id_localidad_column'=>$masterLocalityColumns,'physical_station_id'=>$physical,'canonical_locality_id'=>$station,'workplace_master_id_estacion'=>$station,'physical_locality_mapping_verified'=>$resolvedPhysicalLocality,'workplace_application'=>$auth03WorkplaceApps,'physical_id_misbound_applications'=>$auth03PhysicalApps,'foreign_null_station_worker_applications'=>$auth03ForeignApps,'null_workplace_scope_rejected'=>$auth03NullRejected,'null_workplace_applications'=>$auth03NullApps]).PHP_EOL;
 $provenanceService=new \modelo\v2\journey\AdministrativeEvaluationService($db);
 $provenanceCheck=new ReflectionMethod($provenanceService,'assertIncidenceProvenanceForShift');
 $calculationContext=$db->query('SELECT id_jornada_programada,id_personal,id_estacion,fecha_jornada_local FROM op_rh_v2_calculos_jornada WHERE id='.(int)$latestAdmin['id_calculo_jornada'])->fetch_assoc();

@@ -678,7 +678,12 @@ class AdministrativeIncidenceV2Controller
         }
 
         $category = trim((string)($body['category'] ?? ''));
-        $validCategories = ['VACATION', 'PERMISSION', 'DISABILITY', 'AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'OFFICIAL_MISSION', 'PUNCH_ATTENDANCE'];
+        if ($category === 'OFFICIAL_MISSION') {
+            $classBD->desconectarBD($conexion);
+            $this->sendJsonError('RETIRED_INCIDENCE_CATEGORY', "La categoría de incidencia 'OFFICIAL_MISSION' (Comisión oficial) fue retirada y no admite nuevos registros.", 422);
+            return;
+        }
+        $validCategories = ['VACATION', 'PERMISSION', 'DISABILITY', 'AUTHORIZED_LATENESS', 'AUTHORIZED_EARLY_DEPARTURE', 'PUNCH_ATTENDANCE'];
         if (!in_array($category, $validCategories, true)) {
             $classBD->desconectarBD($conexion);
             $this->sendJsonError('INVALID_PAYLOAD', "Categoría de incidencia '{$category}' inválida. Categorías válidas: " . implode(', ', $validCategories), 400);

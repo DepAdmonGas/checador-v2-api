@@ -256,6 +256,7 @@ final class PersistedJourneyReadV2Controller
             LEFT JOIN op_rh_v2_attendance_policy_versions p ON p.id = ir.id_politica_m11
             WHERE ia.id_jornada_programada = ? ORDER BY ia.fecha_jornada_local ASC, im.uuid_incidencia ASC', 'i', [$programadaId]);
         if ($rows === null) return null;
+        $activeRuleTypes = ['AUTHORIZED_LATENESS','AUTHORIZED_EARLY_DEPARTURE','VACATION','PERMISSION','DISABILITY'];
         $canonicalTypes = ['AUTHORIZED_LATENESS','AUTHORIZED_EARLY_DEPARTURE','VACATION','PERMISSION','DISABILITY','OFFICIAL_MISSION'];
         foreach ($rows as &$row) {
             $isLegacy = ($row['id_politica_m11'] ?? null) === null;
@@ -265,12 +266,18 @@ final class PersistedJourneyReadV2Controller
             }
             $type = (string)($row['tipo_incidencia'] ?? '');
             $rulesValid = $isLegacy;
-            if (!$isLegacy && is_array($rules) && !array_is_list($rules) && count($rules) === count($canonicalTypes)) {
+            if (!$isLegacy && is_array($rules) && !array_is_list($rules)
+                && (count($rules) === count($activeRuleTypes) || count($rules) === count($canonicalTypes))) {
                 $rulesValid = true;
-                foreach ($canonicalTypes as $canonicalType) {
-                    if (!array_key_exists($canonicalType, $rules) || !is_bool($rules[$canonicalType])) { $rulesValid = false; break; }
+                foreach ($activeRuleTypes as $activeRuleType) {
+                    if (!array_key_exists($activeRuleType, $rules) || !is_bool($rules[$activeRuleType])) { $rulesValid = false; break; }
                 }
-                if (array_diff(array_keys($rules), $canonicalTypes) !== []) $rulesValid = false;
+                if ($rulesValid) {
+                    foreach ($rules as $ruleKey => $ruleVal) {
+                        if (!in_array($ruleKey, $canonicalTypes, true) || !is_bool($ruleVal)) { $rulesValid = false; break; }
+                    }
+                }
+                if ($rulesValid && !array_key_exists($type, $rules)) $rulesValid = false;
             }
             $actorsValid = (int)($row['creado_por_usuario_id'] ?? 0) > 0
                 && (int)($row['aprobado_por_usuario_id'] ?? 0) > 0;
@@ -355,17 +362,27 @@ final class PersistedJourneyReadV2Controller
             if (is_string($link['incidence_authorization_rules_json'] ?? null)) {
                 $decoded = json_decode($link['incidence_authorization_rules_json'], true);
                 $type = (string)$link['tipo_incidencia'];
+                $activeRuleTypes = ['AUTHORIZED_LATENESS','AUTHORIZED_EARLY_DEPARTURE','VACATION','PERMISSION','DISABILITY'];
                 $canonicalTypes = ['AUTHORIZED_LATENESS','AUTHORIZED_EARLY_DEPARTURE','VACATION','PERMISSION','DISABILITY','OFFICIAL_MISSION'];
-                $validRules = is_array($decoded) && !array_is_list($decoded) && count($decoded) === count($canonicalTypes);
+                $validRules = is_array($decoded) && !array_is_list($decoded)
+                    && (count($decoded) === count($activeRuleTypes) || count($decoded) === count($canonicalTypes));
                 if ($validRules) {
-                    foreach ($canonicalTypes as $canonicalType) {
-                        if (!array_key_exists($canonicalType, $decoded) || !is_bool($decoded[$canonicalType])) {
+                    foreach ($activeRuleTypes as $activeRuleType) {
+                        if (!array_key_exists($activeRuleType, $decoded) || !is_bool($decoded[$activeRuleType])) {
                             $validRules = false;
                             break;
                         }
                     }
                 }
-                if ($validRules && in_array($type, $canonicalTypes, true)) {
+                if ($validRules) {
+                    foreach ($decoded as $ruleKey => $ruleVal) {
+                        if (!in_array($ruleKey, $canonicalTypes, true) || !is_bool($ruleVal)) {
+                            $validRules = false;
+                            break;
+                        }
+                    }
+                }
+                if ($validRules && in_array($type, $canonicalTypes, true) && array_key_exists($type, $decoded)) {
                     $rules = $decoded;
                 }
             }
