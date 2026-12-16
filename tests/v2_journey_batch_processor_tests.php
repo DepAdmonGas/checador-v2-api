@@ -41,6 +41,34 @@ $blockedResult=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date
 });
 $blockedDiagnostic=$blockedResult[0]['diagnostic']??[];
 check(($blockedResult[0]['status']??null)==='RETRY_NEXT_CYCLE' && ($blockedDiagnostic['domain_code']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['reason']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['blockers']??null)===$blockers,'blocked preflight retains reason and all specific blockers through batch exception');
+$m11Failure=new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('INCIDENCE_AUTHORIZATION_RULES_INVALID'));
+$m11Diagnostic=JourneyBatchProcessor::failureDiagnostic($m11Failure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
+check($m11Diagnostic['stage']==='automatic_lateness'&&$m11Diagnostic['domain_code']==='INCIDENCE_AUTHORIZATION_RULES_INVALID'
+    &&$m11Diagnostic['failure_class']==='ADMINISTRATIVE_REVIEW_REQUIRED'
+    &&($m11Diagnostic['exception_chain'][1]['domain_code']??null)==='INCIDENCE_AUTHORIZATION_RULES_INVALID',
+    'M11 rules blocker retains exact stage, exception chain and administrative classification');
+$latenessFailure=new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('LATENESS_ADMIN_CONTEXT_STALE'));
+$latenessDiagnostic=JourneyBatchProcessor::failureDiagnostic($latenessFailure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
+check($latenessDiagnostic['stage']==='automatic_lateness'&&$latenessDiagnostic['domain_code']==='LATENESS_ADMIN_CONTEXT_STALE'
+    &&$latenessDiagnostic['failure_class']==='ADMINISTRATIVE_REVIEW_REQUIRED',
+    'stale lateness administration context is explicitly allowlisted and classified');
+$transientFailure=new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('INCIDENCE_POLICY_LOOKUP_UNAVAILABLE'));
+$transientDiagnostic=JourneyBatchProcessor::failureDiagnostic($transientFailure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
+check($transientDiagnostic['domain_code']==='INCIDENCE_POLICY_LOOKUP_UNAVAILABLE'
+    &&$transientDiagnostic['failure_class']==='TECHNICAL_TRANSIENT',
+    'allowlisted policy lookup outage remains distinct from administrative review');
+$unknownIncidence=JourneyBatchProcessor::failureDiagnostic(
+    new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('INCIDENCE_UNREVIEWED_INTERNAL_DETAIL')),
+    ['worker'=>565,'station'=>1,'date'=>'2026-12-04']
+);
+check($unknownIncidence['domain_code']==='UNCLASSIFIED_EXCEPTION'
+    &&!str_contains(json_encode($unknownIncidence,JSON_THROW_ON_ERROR),'INCIDENCE_UNREVIEWED_INTERNAL_DETAIL'),
+    'unlisted incidence diagnostics remain redacted');
+$adminRetry=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-04']],static function() use ($m11Failure){throw $m11Failure;})[0];
+check(($adminRetry['status']??null)==='RETRY_NEXT_CYCLE'
+    &&($adminRetry['diagnostic']['failure_class']??null)==='ADMINISTRATIVE_REVIEW_REQUIRED'
+    &&($adminRetry['diagnostic']['stage']??null)==='automatic_lateness',
+    'diagnostic classification does not alter batch retry status or stage');
 $sensitive=new JourneyBatchPreflightBlocked(['reason'=>'password=secret','blockers'=>['J1_ACTIVE_REVISION_COMPETITION','SECRET_VALUE','password=secret']]);
 $sanitized=json_encode(JourneyBatchProcessor::failureDiagnostic(new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,$sensitive),[]));
 check(!str_contains($sanitized,'password=secret') && !str_contains($sanitized,'SECRET_VALUE') && str_contains($sanitized,'UNKNOWN_PLAN_REASON') && str_contains($sanitized,'J1_ACTIVE_REVISION_COMPETITION'),'unrecognized preflight data remains sanitized');

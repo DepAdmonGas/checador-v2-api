@@ -14,6 +14,53 @@ final class JourneyBatchProcessor
 {
     public const FLOOR = '2026-01-01'; // ScheduleResolutionService historical boundary.
 
+    /** Exact M06/M11 and automatic-lateness codes safe to expose in diagnostics. */
+    private const M11_LATENESS_DIAGNOSTIC_CODES = [
+        'ACTIVE_INCIDENCE_QUERY_FAILED' => 'TECHNICAL_TRANSIENT',
+        'ACTIVE_INCIDENCE_QUERY_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_INSERT_FAILED' => 'UNCLASSIFIED',
+        'INCIDENCE_APPLICATION_INSERT_READBACK_FAILED' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_READBACK_FAILED' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_READBACK_MISMATCH' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_APPLICATION_READ_FAILED' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_SHIFT_CONTEXT_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_APPLICATION_SHIFT_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_APPLICATION_SHIFT_QUERY_FAILED' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_SHIFT_QUERY_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_APPLICATION_STATUS_NOT_APPLIED' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_APPLICATION_WORK_DATE_MISMATCH' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_APPLICATION_WRITE_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_AUTHORIZATION_CAPABILITY_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_AUTHORIZATION_EVIDENCE_HASH_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_AUTHORIZATION_EVIDENCE_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_AUTHORIZATION_EVIDENCE_REQUIRED' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_AUTHORIZATION_GRANT_SNAPSHOT_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_AUTHORIZATION_RULES_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_CANONICAL_LOCALITY_MISMATCH' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_CURRENT_REVISION_OR_SCOPE_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_DIRECTION_SEPARATION_REQUIRED' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_DIRECT_ACTIVATION_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_POLICY_LOOKUP_FAILED' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_POLICY_LOOKUP_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'INCIDENCE_POLICY_NOT_EFFECTIVE_FOR_SCOPE' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_POLICY_PROVENANCE_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_POLICY_PROVENANCE_REQUIRED' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_REQUEST_PROVENANCE_INVALID' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'INCIDENCE_SCOPE_CANNOT_BE_RESOLVED' => 'DETERMINISTIC_CONFLICT',
+        'INCIDENCE_WORKPLACE_SCOPE_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'LATENESS_ADMIN_CONTEXT_STALE' => 'ADMINISTRATIVE_REVIEW_REQUIRED',
+        'LATENESS_CALCULATION_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'LATENESS_CALCULATION_NOT_CURRENT' => 'DETERMINISTIC_CONFLICT',
+        'LATENESS_CLI_REQUIRED' => 'UNCLASSIFIED',
+        'LATENESS_PAIRING_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'LATENESS_PROVENANCE_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'LATENESS_READBACK_MISMATCH' => 'DETERMINISTIC_CONFLICT',
+        'LATENESS_SCOPE_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'M06_AUTHORIZATION_ACTIVATION_INVALID' => 'DETERMINISTIC_CONFLICT',
+        'M06_AUTHORIZATION_ACTIVATION_UNAVAILABLE' => 'TECHNICAL_TRANSIENT',
+        'M06_AUTHORIZATION_SCHEMA_INCOMPLETE' => 'UNCLASSIFIED',
+    ];
+
     public static function dateValid(mixed $value): bool
     {
         if (!is_string($value) || !preg_match('/\A\d{4}-\d{2}-\d{2}\z/D', $value)) return false;
@@ -100,9 +147,10 @@ final class JourneyBatchProcessor
     private static function safeFailureDomainCode(mixed $value): ?string
     {
         if (!self::diagnosticCode($value)) return null;
+        if (array_key_exists($value, self::M11_LATENESS_DIAGNOSTIC_CODES)) return $value;
         foreach ([
             'ADMIN_', 'ATTENDANCE_', 'AUTH_', 'BATCH_', 'CONFIG_', 'COVERAGE_', 'DATABASE_',
-            'DAY_OFF_', 'DEVICE_', 'EFFECTIVE_', 'EXECUTION_', 'INCIDENCE_', 'INPUT_', 'INVALID_',
+            'DAY_OFF_', 'DEVICE_', 'EFFECTIVE_', 'EXECUTION_', 'INPUT_', 'INVALID_',
             'J1_', 'J2_', 'JOURNEY_', 'LEVEL2_', 'MARIADB_', 'MODE_', 'MYSQL_', 'P1_', 'P2_',
             'POLICY_', 'POSIX_', 'PREPROD_', 'PROCESSOR_', 'PUNCH_', 'SCHEDULE_', 'SERVICE_',
             'SHIFT_', 'STATION_', 'TEMPORARY_', 'UNKNOWN_', 'UNRESOLVED_', 'UTC_', 'WORKER_',
@@ -111,6 +159,13 @@ final class JourneyBatchProcessor
             if (str_starts_with($value, $prefix)) return $value;
         }
         return null;
+    }
+
+    private static function failureClass(?string $domainCode): string
+    {
+        return $domainCode !== null
+            ? (self::M11_LATENESS_DIAGNOSTIC_CODES[$domainCode] ?? 'UNCLASSIFIED')
+            : 'UNCLASSIFIED';
     }
 
     /** Bounded exception facts for the existing JSON batch log; never emits messages or SQL. */
@@ -172,6 +227,7 @@ final class JourneyBatchProcessor
             'stage' => $stage,
             'exception_class' => $causes ? $causes[count($causes) - 1]['exception_class'] : get_class($exception),
             'domain_code' => $domainCode,
+            'failure_class' => self::failureClass($domainCode),
             'sqlstate' => $sqlState,
             'mariadb_errno' => $mariaDbErrno,
             'exception_chain' => $causes,
