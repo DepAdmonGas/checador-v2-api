@@ -63,7 +63,7 @@ final class JourneyLateExitEligibility
      * preflight. Unclaimed events and claims within this same shift remain in
      * the candidate set, so real ambiguity is still rejected below.
      */
-    public static function lateEvents(mysqli $db, int $worker, int $station, string $regularEndUtc, int $openShiftId): array
+    public static function lateEvents(mysqli $db, int $worker, int $station, string $regularEndUtc, int $openShiftId, ?string $throughUtc = null): array
     {
         if ($worker < 1 || $station < 1 || $openShiftId < 1
             || !preg_match('/\\A\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\z/D', $regularEndUtc)) {
@@ -83,6 +83,7 @@ final class JourneyLateExitEligibility
                     processing_status,validation_flags
                 FROM op_rh_v2_marcaciones_crudas m
                 WHERE m.id_personal_resuelto=? AND m.ocurrido_at_utc>? AND m.ocurrido_at_utc<=UTC_TIMESTAMP()
+                  AND (? IS NULL OR m.ocurrido_at_utc<=?)
                   AND NOT EXISTS (
                     SELECT 1 FROM op_rh_v2_pareos_segmentos ps
                     JOIN op_rh_v2_pareos_jornada p ON p.id=ps.id_pareo_jornada
@@ -98,11 +99,12 @@ final class JourneyLateExitEligibility
                 ORDER BY m.ocurrido_at_utc,m.id LIMIT 32");
         if (!$stmt) throw new RuntimeException('LATE_EXIT_PUNCH_READ_FAILED');
         try {
-            $stmt->bind_param('isii', $worker, $regularEndUtc, $openShiftId, $openShiftId);
+            $stmt->bind_param('isssii', $worker, $regularEndUtc, $throughUtc, $throughUtc, $openShiftId, $openShiftId);
             if (!$stmt->execute() || !($res=$stmt->get_result())) throw new RuntimeException('LATE_EXIT_PUNCH_READ_FAILED');
             $rows=$res->fetch_all(MYSQLI_ASSOC);
         } finally { $stmt->close(); }
         $candidateLimitReached=count($rows)===32;
+        $unverifiedFrom=$candidateLimitReached ? $rows[31]['ocurrido_at_utc'] : null;
         // A late-exit exception cannot take a punch that falls inside another
         // persisted scheduled segment for this worker. That interval is
         // stronger evidence of a competing journey than the old open segment.
@@ -111,18 +113,21 @@ final class JourneyLateExitEligibility
         $rows = array_values(array_filter($rows, static fn(array $row): bool =>
             !self::isEntryForOtherScheduledShift($db, $worker, $station, $openShiftId, (string)$row['ocurrido_at_utc'])
         ));
+        // Keep the disputed IDs for neighboring previews, never as admitted events.
+        $conflict=['events'=>[], 'conflict'=>true, 'upper_utc'=>null,
+            'conflict_ids'=>array_map('intval',array_column($rows,'id')), 'unverified_from'=>$unverifiedFrom];
         foreach ($rows as $row) {
             if ((int)($row['id_estacion_resuelta'] ?? 0) !== $station
                 || ($row['processing_status'] ?? '') !== 'RECEIVED'
                 || !in_array((string)($row['validation_flags'] ?? ''), ['', '[]'], true)) {
-                return ['events'=>[], 'conflict'=>true, 'upper_utc'=>null];
+                return $conflict;
             }
         }
         // A second distinct event beyond the ordinary boundary could be a
         // next-shift entry or another segment's punch. The exception is
         // intentionally single-event; duplicates remain immutable and require
         // the ordinary ambiguity/review path.
-        if (count($rows) > 1 || $candidateLimitReached) return ['events'=>[], 'conflict'=>true, 'upper_utc'=>null];
+        if (count($rows) > 1 || $candidateLimitReached) return $conflict;
         return ['events'=>$rows, 'conflict'=>false,
             'upper_utc'=>$rows ? (string)$rows[count($rows)-1]['ocurrido_at_utc'] : null];
     }
@@ -164,22 +169,24 @@ final class JourneyLateExitEligibility
         if (!$rows) return ['events'=>[],'conflict'=>false,'upper_utc'=>null,'ordinal'=>null];
 
         $utc=new DateTimeZone('UTC'); $late=[];
+        $conflict=['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null,
+            'conflict_ids'=>array_map('intval',array_column($rows,'id_marcacion_salida'))];
         foreach ($rows as $row) {
             if (($row['estado_segmento']??null)!=='EXACT_PAIR' || (int)($row['id_marcacion_salida']??0)<1) continue;
             $payload=json_decode((string)($row['payload_segmentos_json']??''),true);
-            if (!is_array($payload)) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+            if (!is_array($payload)) return $conflict;
             $segment=null;
             foreach ($payload as $candidate) {
                 if (is_array($candidate) && (int)($candidate['ordinal']??0)===(int)$row['ordinal_segmento']) {
-                    if ($segment!==null) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+                    if ($segment!==null) return $conflict;
                     $segment=$candidate;
                 }
             }
             $end=(string)($segment['scheduled_end_utc']??'');
             $endAt=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$end,$utc);
-            if (!$endAt||$endAt->format('Y-m-d H:i:s')!==$end) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+            if (!$endAt||$endAt->format('Y-m-d H:i:s')!==$end) return $conflict;
             $ordinaryEnd=$endAt->modify('+4 hours')->format('Y-m-d H:i:s');
-            if (($row['exit_at']??null)===null) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+            if (($row['exit_at']??null)===null) return $conflict;
             if ((string)$row['exit_at']<=$ordinaryEnd) continue;
             // A stored late-exit association may be an earlier false claim.
             // Do not let it extend this journey's evaluation window when the
@@ -195,7 +202,16 @@ final class JourneyLateExitEligibility
                 || ($row['entry_status']??null)!=='RECEIVED' || ($row['exit_status']??null)!=='RECEIVED'
                 || !in_array((string)($row['entry_flags']??''),['','[]'],true)
                 || !in_array((string)($row['exit_flags']??''),['','[]'],true)) {
-                return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+                return $conflict;
+            }
+            // A newly delivered, unclaimed event inside a persisted extension
+            // must not disappear when the preview keeps just the proven exit.
+            // Later events beyond that exit cannot reopen this pair.
+            $scan=self::lateEvents($db,$worker,$physicalStation,$ordinaryEnd,(int)$row['shift_id'],(string)$row['exit_at']);
+            if ($scan['conflict'] || ($scan['events'] && (int)$scan['events'][0]['id']!==(int)$row['exit_id'])) {
+                $conflict['conflict_ids']=array_merge($conflict['conflict_ids'],$scan['conflict_ids']??array_column($scan['events'],'id'));
+                $conflict['unverified_from']=$scan['unverified_from']??null;
+                return $conflict;
             }
             $late[]=['ordinal'=>(int)$row['ordinal_segmento'],'event'=>[
                 'id'=>(int)$row['exit_id'],'event_uuid'=>(string)$row['exit_uuid'],
@@ -204,7 +220,7 @@ final class JourneyLateExitEligibility
                 'processing_status'=>(string)$row['exit_status'],'validation_flags'=>(string)$row['exit_flags']
             ]];
         }
-        if (count($late)>1) return ['events'=>[],'conflict'=>true,'upper_utc'=>null,'ordinal'=>null];
+        if (count($late)>1) return $conflict;
         if (!$late) return ['events'=>[],'conflict'=>false,'upper_utc'=>null,'ordinal'=>null];
         return ['events'=>[$late[0]['event']],'conflict'=>false,'upper_utc'=>$late[0]['event']['ocurrido_at_utc'],'ordinal'=>$late[0]['ordinal']];
     }

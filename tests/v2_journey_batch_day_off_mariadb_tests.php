@@ -168,6 +168,8 @@ $rollbackRow=dayOffRows($db,'SELECT es_activo,valido_hasta FROM op_rh_v2_turnos_
 $rollbackAudits=(int)dayOffRows($db,"SELECT COUNT(*) n FROM op_rh_v2_turnos_audit_log WHERE entity_type='ASSIGNMENT' AND entity_id=? AND operacion='CLOSE'",'i',[$rollbackAssignment])[0]['n'];
 dayOffAssert($auditFailed&&(int)$rollbackRow['es_activo']===1&&$rollbackRow['valido_hasta']===null&&$rollbackAudits===0,'DIRECTION_EXCEPTION_AUDIT_FAILURE_ROLLS_BACK_ASSIGNMENT',['assignment'=>$rollbackRow,'audit_count'=>$rollbackAudits]);
 
+require __DIR__."/v2_journey_late_competition_fixture.php";
+
 $utcStart=(new DateTimeImmutable($today.' 00:00:00',new DateTimeZone('America/Mexico_City')))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
 $utcEnd=(new DateTimeImmutable($today.' 00:00:00',new DateTimeZone('America/Mexico_City')))->modify('+1 day')->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
 $readback=['today_local'=>$today,'day_off_utc_window'=>[$utcStart,$utcEnd],'no_work_checkpoint'=>$checkpointState,'blocked_checkpoint'=>$blockedState,'row_counts'=>$db->query('SELECT (SELECT COUNT(*) FROM op_rh_v2_jornadas_programadas) shifts,(SELECT COUNT(*) FROM op_rh_v2_pareos_jornada) j1,(SELECT COUNT(*) FROM op_rh_v2_calculos_jornada) j2,(SELECT COUNT(*) FROM op_rh_v2_level2_window_evaluations) level2')->fetch_assoc()];

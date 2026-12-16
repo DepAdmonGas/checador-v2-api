@@ -23,7 +23,7 @@ final class JourneyV11OperationalContext
     }
 
     /** Read-only diagnostic; never authorizes a write. */
-    public function previewCompetingJourneys(int $worker, string $fromUtc, string $toUtc): array
+    public function previewCompetingJourneys(int $worker, string $fromUtc, string $toUtc, ?string $targetKey = null, ?string $ordinaryTo = null): array
     {
         $utc = new DateTimeZone('UTC');
         $from = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $fromUtc, $utc);
@@ -59,7 +59,22 @@ final class JourneyV11OperationalContext
             $station = (int)$row['id_estacion']; $date = (string)$row['fecha_jornada_local'];
             $keys[$station . ':' . $date] = [$station, $date];
         }
+        // An older open shift can claim the same exceptional event even when
+        // its ordinary schedule predates the assignment discovery interval.
+        if ($ordinaryTo!==null && $toUtc>$ordinaryTo) {
+            foreach ($this->readRows("SELECT DISTINCT j.id_estacion,j.fecha_jornada_local
+                FROM op_rh_v2_jornadas_programadas j
+                JOIN op_rh_v2_pareos_jornada p ON p.id_jornada_programada=j.id
+                JOIN op_rh_v2_pareos_segmentos ps ON ps.id_pareo_jornada=p.id
+                WHERE j.id_personal=? AND j.tipo_jornada='SCHEDULED' AND j.scheduled_end_utc<?
+                  AND p.version_algoritmo='v2.5-p1-v11' AND ps.estado_segmento='PARTIAL_MISSING_OUT'
+                  AND p.revision_numero=(SELECT MAX(r.revision_numero) FROM op_rh_v2_pareos_jornada r WHERE r.id_jornada_programada=j.id)",
+                'is',[$worker,$materializedFrom]) as $row) {
+                $keys[$row['id_estacion'].':'.$row['fecha_jornada_local']]=[(int)$row['id_estacion'],$row['fecha_jornada_local']];
+            }
+        }
         ksort($keys, SORT_STRING);
+        $disputed=[]; $unverifiedFrom=null;
         $resolver = new ScheduleResolutionService($this->db); $membership = new ShiftWorkerMembershipService($this->db);
         $candidates = []; $windows = []; $previews = [];
         $pairing = new JourneyPairingService($this->db);
@@ -114,16 +129,18 @@ final class JourneyV11OperationalContext
             $journeyWindows = []; $journeyCandidates = []; $overlaps = false; $lateExitUpperByOrdinal=[]; $lateExitCandidateIds=[];
             $openLateExit=JourneyLateExitEligibility::openSegment($this->db,$worker,$station,$physical,$date);
             $persistedLateExit=$openLateExit===null?JourneyLateExitEligibility::persistedLateExit($this->db,$worker,$station,$physical,$date):null;
-            if (($persistedLateExit['conflict']??false)===true) throw new RuntimeException('J1_LATE_EXIT_EVIDENCE_CONFLICT');
+            $conflict=($persistedLateExit['conflict']??false) ? $persistedLateExit : null;
+            $ordinaryWindowEnd='';
             foreach ($segments as $segment) {
                 if (!isset($segment['ordinal'], $segment['scheduled_start_utc'], $segment['scheduled_end_utc'])) throw new RuntimeException('J1_SEGMENT_UNRESOLVED');
                 $s = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $segment['scheduled_start_utc'], $utc);
                 $e = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $segment['scheduled_end_utc'], $utc);
                 if (!$s || !$e || $s->format('Y-m-d H:i:s') !== $segment['scheduled_start_utc'] || $e->format('Y-m-d H:i:s') !== $segment['scheduled_end_utc'] || $e <= $s) throw new RuntimeException('J1_SEGMENT_UNRESOLVED');
                 $ws = $s->modify('-4 hours')->format('Y-m-d H:i:s'); $ordinaryEnd=$e->modify('+4 hours')->format('Y-m-d H:i:s'); $we=$ordinaryEnd;
+                $ordinaryWindowEnd=max($ordinaryWindowEnd,$ordinaryEnd);
                 if ($openLateExit !== null && (int)$openLateExit['ordinal_segmento']===(int)$segment['ordinal']) {
                     $late=JourneyLateExitEligibility::lateEvents($this->db,$worker,$physical,$ordinaryEnd,(int)$openLateExit['shift_id']);
-                    if ($late['conflict']) throw new RuntimeException('J1_LATE_EXIT_EVIDENCE_CONFLICT');
+                    if ($late['conflict']) $conflict=$late;
                     if ($late['upper_utc']!==null) {
                         $we=$late['upper_utc'];
                         $lateExitUpperByOrdinal[(int)$segment['ordinal']]=$we;
@@ -134,11 +151,21 @@ final class JourneyV11OperationalContext
                     $lateExitUpperByOrdinal[(int)$segment['ordinal']]=$we;
                     $lateExitCandidateIds=array_map(static fn($row)=>(int)$row['id'],$persistedLateExit['events']);
                 }
-                if ($we >= $fromUtc && $ws <= $toUtc) $overlaps = true;
+                // B02 adds one point, not the gap up to that point.
+                $scopeEnd=$ordinaryTo??$toUtc;
+                if (($ordinaryEnd >= $fromUtc && $ws <= $scopeEnd)
+                    || ($ws <= $toUtc && $ordinaryEnd >= $toUtc)
+                    || ($we >= $fromUtc && $we <= $scopeEnd) || $we===$toUtc) $overlaps = true;
                 $key = $journey . ':' . (int)$segment['ordinal'];
                 if (isset($journeyCandidates[$key])) throw new RuntimeException('J1_SEGMENT_UNRESOLVED');
                 $journeyCandidates[$key] = ['worker'=>$worker, 'station'=>$station, 'physical_station'=>$physical, 'date'=>$date, 'segment'=>$segment, 'policy'=>$policy, 'materialized'=>(bool)$materialized];
                 $journeyWindows[$key] = ['journey'=>$journey, 'from_utc'=>$ws, 'to_utc'=>$we];
+            }
+            if ($conflict!==null) {
+                if ($targetKey===null || $journey===$targetKey) throw new RuntimeException('J1_LATE_EXIT_EVIDENCE_CONFLICT');
+                foreach ($conflict['conflict_ids'] as $id) $disputed[$id]=true;
+                $tail=$conflict['unverified_from']??null;
+                if ($tail!==null && ($unverifiedFrom===null || $tail<$unverifiedFrom)) $unverifiedFrom=$tail;
             }
             if (!$overlaps) continue;
             $candidates += $journeyCandidates; $windows += $journeyWindows;
@@ -147,6 +174,12 @@ final class JourneyV11OperationalContext
             $evidence = $this->level2Evidence($physical, $windowStart, $windowEnd);
             $closed = JourneyPairingService::v11Closure($now, new DateTimeImmutable($windowStart, $utc), new DateTimeImmutable($windowEnd, $utc), $physical, $evidence, false);
             $events = $this->previewPunches($worker, $windowStart, $windowEnd);
+            if ($lateExitCandidateIds) {
+                // Keep all ordinary evidence and only the proven exception.
+                // Level 2 still covers the complete extended UTC interval.
+                $events=array_values(array_filter($events,static fn($event)=>
+                    $event['ocurrido_at_utc'] <= $ordinaryWindowEnd || in_array((int)$event['id'],$lateExitCandidateIds,true)));
+            }
             $previews[$journey] = $pairing->previewCandidatePositions($segments, $events, $policy, $closed, $physical, $worker, $lateExitUpperByOrdinal);
             $previews[$journey]['raw_punches'] = array_map(static fn($event) => [
                 'id'=>(int)$event['id'], 'event_uuid'=>$event['event_uuid'], 'id_dispositivo'=>(int)$event['id_dispositivo'], 'metodo_captura'=>$event['metodo_captura'], 'ocurrido_at_utc'=>$event['ocurrido_at_utc'],
@@ -159,6 +192,18 @@ final class JourneyV11OperationalContext
             $previews[$journey]['window_to_utc'] = $windowEnd;
             $previews[$journey]['late_exit_upper_by_ordinal'] = $lateExitUpperByOrdinal;
             $previews[$journey]['late_exit_candidate_ids'] = $lateExitCandidateIds;
+        }
+        // A failed exception cannot own the entire intervening interval.
+        // Retain ordinary competition and fail closed on actual shared IDs
+        // or evidence beyond the bounded scan.
+        if (isset($previews[$targetKey])) {
+            $target=$previews[$targetKey];
+            $possible=array_fill_keys($target['possible_punch_ids'],true);
+            foreach ($target['raw_punches'] as $event) {
+                if (!isset($possible[$event['id']])) continue;
+                if (isset($disputed[$event['id']]) || ($unverifiedFrom!==null && $event['ocurrido_at_utc'] >= $unverifiedFrom))
+                    throw new RuntimeException('J1_LATE_EXIT_EVIDENCE_CONFLICT');
+            }
         }
         ksort($candidates, SORT_STRING); ksort($windows, SORT_STRING);
         // Diagnostic only: no authorization to persist. Singleton probes are
@@ -208,7 +253,7 @@ final class JourneyV11OperationalContext
         // V1.0 neighbor classification parses UTC strings with strtotime.
         $originalTimezone=date_default_timezone_get();
         date_default_timezone_set('UTC');
-        try { $diagnostic=$this->previewCompetingJourneys($worker,$from,$to); }
+        try { $diagnostic=$this->previewCompetingJourneys($worker,$from,$to,"$worker:$station:$date",$ordinaryTo); }
         finally { date_default_timezone_set($originalTimezone); }
         $target=$diagnostic['journey_previews']["$worker:$station:$date"]??null;
         if (!$target) throw new RuntimeException('J1_V11_TARGET_UNAVAILABLE');

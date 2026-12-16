@@ -126,7 +126,15 @@ final class JourneyV11EvaluationPlan
         // merely possible next-shift singleton is displaced. Multiple late
         // events are rejected earlier by the eligibility resolver.
         $lateIds=array_map('intval',is_array($target['late_exit_candidate_ids']??null)?$target['late_exit_candidate_ids']:[]);
-        if ($lateExitUpperByOrdinal && $lateIds) $possible=array_values(array_diff($possible,$lateIds));
+        if ($lateExitUpperByOrdinal && $lateIds) {
+            // An ordinary singleton may yield to B02. Two late-exit
+            // exceptions competing for the same fact have no such priority.
+            $exclusive=$lateIds;
+            foreach ($diagnostic['journey_previews'] as $otherKey=>$other) {
+                if ($otherKey!==$key) $exclusive=array_diff($exclusive,$other['late_exit_candidate_ids']??[]);
+            }
+            $possible=array_values(array_diff($possible,$exclusive));
+        }
         $blockers=[];
         if (($target['window_started']??false)!==true) $blockers[]='J1_WINDOW_NOT_OPEN';
         if ($possible) $blockers[]='J1_POSSIBLE_CROSS_JOURNEY_COMPETITION';
