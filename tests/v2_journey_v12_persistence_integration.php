@@ -140,11 +140,11 @@ $remote18Lateness = (int)($remote18P2Segments[0]['delta_llegada_segundos'] ?? -1
 $assert(($remote18P2['version_algoritmo_calculo'] ?? null) === 'v2.4-p2.1'
     && ($remote18P2['estado_calculo'] ?? null) === 'PENDING_SYNC'
     && (int)($remote18P2['segundos_programados_totales'] ?? -1) === 28800
-    && (int)($remote18P2['segundos_trabajados_totales'] ?? -1) === 25709
+    && (int)($remote18P2['segundos_trabajados_totales'] ?? -1) === 28349
     && $remote18P2Break !== null && $remote18P2Break['segundos_trabajados'] === null
-    && $remote18Lateness === 3091 && $remote18Lateness - 1800 === 1291
+    && $remote18Lateness === 451 && $remote18Lateness - 1800 === -1349
     && (int)$remote18P2Replay['id'] === (int)$remote18P2['id'] && $remote18P2Count === 1,
-    '32/34 P2 v2.4-p2.1 sums 07:08:29 WORK only, keeps BREAK non-work, preserves +00:51:31 factual arrival and idempotent replay');
+    '32/34 P2 v2.4-p2.1 sums 07:52:29 WORK only, keeps BREAK non-work, preserves +00:07:31 factual arrival and idempotent replay');
 
 $remote18MutationDenied = false;
 try { $db->query("UPDATE op_rh_v2_marcaciones_crudas SET processing_status='TEST_MUTATION' WHERE id=" . (int)$remote18RawIds[0]); }

@@ -216,8 +216,8 @@ $provenanceCheck=new ReflectionMethod($provenanceService,'assertIncidenceProvena
 $materializeProvenance=new ReflectionMethod($provenanceService,'materializeActiveIncidenceApplicationsForShift');
 $calculationContext=$db->query('SELECT id_jornada_programada,id_personal,id_estacion,fecha_jornada_local FROM op_rh_v2_calculos_jornada WHERE id='.(int)$latestAdmin['id_calculo_jornada'])->fetch_assoc();
 $shiftContext=$db->query('SELECT tipo_jornada FROM op_rh_v2_jornadas_programadas WHERE id='.(int)$latestAdmin['id_jornada_programada'])->fetch_assoc();
-$expectProvenanceReject=static function(array $candidate,string $expected)use($provenanceCheck,$provenanceService,$calculationContext,$shiftContext):void {
-    try { $provenanceCheck->invoke($provenanceService,$candidate,$calculationContext,$shiftContext,false); }
+$expectProvenanceReject=static function(array $candidate,string $expected,bool $applicationExists=false)use($provenanceCheck,$provenanceService,$calculationContext,$shiftContext):void {
+    try { $provenanceCheck->invoke($provenanceService,$candidate,$calculationContext,$shiftContext,$applicationExists); }
     catch (Throwable $e) { if (str_contains($e->getMessage(),$expected)) return; throw new RuntimeException('P01_WRONG_REJECTION '.$expected.' '.$e->getMessage()); }
     throw new RuntimeException('P01_INVALID_PROVENANCE_ACCEPTED '.$expected);
 };
@@ -280,10 +280,13 @@ $expectProvenanceReject(array_replace($validProvenance,['tipo_incidencia'=>'UNKN
 $expectProvenanceReject(array_replace($validProvenance,['revision_numero'=>2]),'INCIDENCE_CURRENT_REVISION_OR_SCOPE_INVALID');
 $expectProvenanceReject(array_replace($validProvenance,['estado_actual'=>'CANCELLED']),'INCIDENCE_CURRENT_REVISION_OR_SCOPE_INVALID');
 $expectProvenanceReject(array_replace($validProvenance,['creado_por_usuario_id'=>0]),'INCIDENCE_POLICY_PROVENANCE_INVALID');
+$expectProvenanceReject(array_replace($validProvenance,['tipo_incidencia'=>'VACATION','motivo'=>null]),'INCIDENCE_POLICY_PROVENANCE_INVALID');
+$expectProvenanceReject(array_replace($validProvenance,['tipo_incidencia'=>'AUTHORIZED_LATENESS','motivo'=>null]),'INCIDENCE_POLICY_PROVENANCE_INVALID');
+$expectProvenanceReject(array_replace($validProvenance,['motivo'=>null]),'INCIDENCE_POLICY_PROVENANCE_INVALID',true);
 $directionRule=$incidenceRulesJson;$directionRules=json_decode($directionRule,true,32,JSON_THROW_ON_ERROR);$directionRules['AUTHORIZED_LATENESS']=true;
 $expectProvenanceReject(array_replace($validProvenance,['incidence_authorization_rules_json'=>json_encode($directionRules,JSON_THROW_ON_ERROR),'aprobado_por_usuario_id'=>$validProvenance['creado_por_usuario_id']]),'INCIDENCE_DIRECTION_SEPARATION_REQUIRED');
 $expectProvenanceReject(array_replace($validProvenance,['id_politica_m11'=>null]),'INCIDENCE_POLICY_PROVENANCE_REQUIRED');
-echo "P01_M06_PROVENANCE_NEGATIVES_PASS 9/9\n";
+echo "P01_M06_PROVENANCE_NEGATIVES_PASS 12/12\n";
 $adminCount=(int)$db->query('SELECT COUNT(*) n FROM op_rh_v2_evaluaciones_administrativas')->fetch_assoc()['n'];$run();
 if((int)$db->query('SELECT COUNT(*) n FROM op_rh_v2_evaluaciones_administrativas')->fetch_assoc()['n']!==$adminCount)throw new RuntimeException('BATCH_ADMIN_RECONCILIATION_NOT_IDEMPOTENT');
 $db->query("INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES($masterId,2,'CANCELLED',10,11,$policyId,'Synthetic cancellation')");
