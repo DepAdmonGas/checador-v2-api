@@ -1,12 +1,28 @@
 RewriteEngine On
+Options -Indexes
 
 SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
 
-# Test runners, fixtures, and coordination helpers are never HTTP resources.
-# Keep this before the existing-file and front-controller conditions.
-RewriteRule ^tests(?:/|$) - [F,L,NC]
+# The public HTTP surface is the front controller plus the explicit frozen
+# contract files below. Deny repository, source, operational, and test trees
+# before any existing-file or front-controller dispatch. Rules are relative to
+# this directory, so the same file works when the API is mounted in a subpath.
+RewriteRule ^(?:\.git|\.svn|\.hg|\.agents|\.aws|\.codex|\.github)(?:/|$) - [F,L,NC]
+RewriteRule ^(?:docs|migraciones|scripts|tests|modelo|config|secrets|private|backups?|logs?|storage|cache|tmp|temp)(?:/|$) - [F,L,NC]
+
+# Preserve the frozen, explicitly public temporary-access contract artifacts.
+RewriteRule ^dist/TEMPORARY_ACCESS_API_CONTRACT_V1\.0_FROZEN\.zip(?:\.b64)?$ - [END,NC]
+RewriteRule ^dist/temporary-access-contract-v1\.0/TEMPORARY_ACCESS_API_CONTRACT\.(?:md|sha256)$ - [END,NC]
+
+# Preserve the conventional public certificate-validation directories if they exist.
+RewriteRule ^\.well-known/(?:acme-challenge|pki-validation)/[A-Za-z0-9._-]+$ - [END,NC]
+
+# Deny hidden files/directories and common configuration, source, database,
+# backup, log, and archive artifacts wherever they appear under this root.
+RewriteRule (^|/)\. - [F,L,NC]
+RewriteRule (^|/)[^/]*\.(?:md|sql|log|ini|conf|config|env|pem|key|crt|p12|sqlite3?|db|bak|backup|old|orig|save|swp|tmp|dump|zip|tgz|tar(?:\.(?:gz|bz2|xz))?|bundle)$ - [F,L,NC]
+RewriteRule (^|/)(?:AGENTS\.md|README(?:\.[^/]*)?|composer\.(?:json|lock)|phpunit\.xml(?:\.dist)?|package(?:-lock)?\.json)$ - [F,L,NC]
 
 RewriteCond %{SCRIPT_FILENAME} !-d
 RewriteCond %{SCRIPT_FILENAME} !-f
-
 RewriteRule ^.*$ ./index.php

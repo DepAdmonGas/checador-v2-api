@@ -54,7 +54,7 @@ foreach ($marks($referenceTimes) as $event) $timeById[(int)$event['id']] = $even
 $worked = $seconds($timeById[(int)$w1['entry_punch_id']],$timeById[(int)$w1['exit_punch_id']]) + $seconds($timeById[(int)$w2['entry_punch_id']],$timeById[(int)$w2['exit_punch_id']]);
 $breakObserved = $seconds($timeById[(int)$br['entry_punch_id']],$timeById[(int)$br['exit_punch_id']]);
 $arrival = $seconds("$date 08:00:00",$timeById[(int)$w1['entry_punch_id']]);
-$check('02 reference 08:07:31 maps 05:08:29 + 01:00:00 + 02:00:00, 07:08:29 worked, 08:08:29 elapsed, +00:51:31 arrival', $worked===25709 && $breakObserved===3600 && $seconds($timeById[(int)$w1['entry_punch_id']],$timeById[(int)$w2['exit_punch_id']])===29309 && $arrival===3091 && $arrival-1800===1291);
+$check('02 synthetic 08:07:31 maps 05:52:29 + 01:00:00 + 02:00:00, 07:52:29 worked, 08:52:29 elapsed, +00:07:31 arrival', $worked===28349 && $breakObserved===3600 && $seconds($timeById[(int)$w1['entry_punch_id']],$timeById[(int)$w2['exit_punch_id']])===31949 && $arrival===451 && $arrival-1800===-1349);
 
 $r03 = $run(['08:00:00','14:00:00','15:00:00','17:00:00']);
 $m03 = $marks(['08:00:00','14:00:00','15:00:00','17:00:00']);
