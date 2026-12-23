@@ -1,0 +1,20 @@
+{
+  "environment": "production",
+  "service_id": "journey-production",
+  "profile_authorized": false,
+  "system_uid": null,
+  "stations": [],
+  "dry_run_authorized": false,
+  "single_write_authorized": false,
+  "batch_write_authorized": false,
+  "host_identity": "<64-character-sha256-from-read-only-host-identity>",
+  "database_identity": {
+    "database": "<verified-database-name>",
+    "account": "<verified-sql-account-at-localhost>",
+    "hostname": "<verified-mariadb-hostname>",
+    "socket": "<verified-unix-socket-path>",
+    "datadir": "<verified-mariadb-datadir>",
+    "server_id": null,
+    "port": 3306
+  }
+}

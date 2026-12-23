@@ -1,0 +1,18 @@
+{
+  "environment": "production",
+  "service_id": "journey-production",
+  "principal_type": "SERVICE",
+  "principal_id": 1,
+  "system_uid": null,
+  "stations": [],
+  "database": "<fill-from-approved-read-only-target-identity>",
+  "sql_account": "<fill-from-approved-read-only-target-identity>",
+  "socket": "<fill-from-approved-read-only-target-identity>",
+  "batch_from_local_date": null,
+  "automatic_lateness_from_local_date": null,
+  "checkpoint_directory": "/var/lib/checador/journey-production",
+  "execution_enabled": false,
+  "batch_execution_enabled": false,
+  "remote_source_execution_enabled": false,
+  "remote_source_batch_execution_enabled": false
+}

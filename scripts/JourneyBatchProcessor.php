@@ -9,6 +9,15 @@ final class JourneyBatchPreflightBlocked extends RuntimeException
     }
 }
 
+/** A future J1 window is deferred work, not an execution failure. */
+final class JourneyBatchWindowNotOpen extends RuntimeException
+{
+    public function __construct(public readonly array $diagnostic)
+    {
+        parent::__construct('J1_WINDOW_NOT_OPEN');
+    }
+}
+
 /** Bounded, repeating reconciliation of scheduled journey identities. No domain writes here. */
 final class JourneyBatchProcessor
 {
@@ -116,13 +125,20 @@ final class JourneyBatchProcessor
             try {
                 $result=$evaluate($scope);
                 if (!is_array($result) || !isset($result['status'])) throw new RuntimeException('BATCH_INVALID_RESULT');
+            } catch (JourneyBatchWindowNotOpen $e) {
+                $result=['status'=>'WAITING_WINDOW','reason'=>'J1_WINDOW_NOT_OPEN','preflight'=>$e->diagnostic];
             } catch (Throwable $e) {
-                // Return only bounded domain codes, never SQL text or credentials.
-                $code=$e->getMessage();
-                $safe=preg_match('/\A(?:J1_[A-Z0-9_]+|JOURNEY_EXECUTION_[A-Z0-9_]+|BATCH_[A-Z0-9_]+|WORKPLACE_TIMEZONE_UNRESOLVED)\z/D',$code);
-                $result=['status'=>'RETRY_NEXT_CYCLE','reason'=>$safe?$code:'EVALUATION_UNAVAILABLE'];
-                $result['diagnostic'] = self::failureDiagnostic($e, $scope);
-                if (isset($result['diagnostic']['preflight'])) $result['preflight'] = $result['diagnostic']['preflight'];
+                $windowWait=self::windowWaitCause($e);
+                if ($windowWait!==null) {
+                    $result=['status'=>'WAITING_WINDOW','reason'=>'J1_WINDOW_NOT_OPEN','stage'=>'batch_preflight','preflight'=>$windowWait->diagnostic];
+                } else {
+                    // Return only bounded domain codes, never SQL text or credentials.
+                    $code=$e->getMessage();
+                    $safe=preg_match('/\A(?:J1_[A-Z0-9_]+|JOURNEY_EXECUTION_[A-Z0-9_]+|BATCH_[A-Z0-9_]+|REMOTE_SOURCE_[A-Z0-9_]+|WORKPLACE_TIMEZONE_UNRESOLVED)\z/D',$code);
+                    $result=['status'=>'RETRY_NEXT_CYCLE','reason'=>$safe?$code:'EVALUATION_UNAVAILABLE'];
+                    $result['diagnostic'] = self::failureDiagnostic($e, $scope);
+                    if (isset($result['diagnostic']['preflight'])) $result['preflight'] = $result['diagnostic']['preflight'];
+                }
             }
             $results[]=['scope'=>$scope]+$result;
         }
@@ -139,6 +155,24 @@ final class JourneyBatchProcessor
         return ['status'=>'READY','reason'=>$p['reason'],'fingerprint'=>$p['fingerprint']];
     }
 
+    /** Keep the existing batch process exit contract: 2 signals retry or an
+     * execution-mode blocker; a normal unopened-window wait is neither. */
+    public static function exitCode(array $results, bool $execute, ?int $blockedInCycle = null): int
+    {
+        $blocked=count(array_filter($results,static fn($r)=>is_array($r)&&in_array($r['status']??null,['BLOCKED','RETRY_NEXT_CYCLE'],true)));
+        $retry=count(array_filter($results,static fn($r)=>is_array($r)&&($r['status']??null)==='RETRY_NEXT_CYCLE'));
+        return $retry>0 || ($execute&&($blockedInCycle??$blocked)>0) ? 2 : 0;
+    }
+
+    private static function windowWaitCause(Throwable $exception): ?JourneyBatchWindowNotOpen
+    {
+        $cursor=$exception;
+        for ($depth=0;$cursor!==null&&$depth<8;$depth++,$cursor=$cursor->getPrevious()) {
+            if ($cursor instanceof JourneyBatchWindowNotOpen) return $cursor;
+        }
+        return null;
+    }
+
     private static function diagnosticCode(mixed $value): bool
     {
         return is_string($value) && preg_match('/\A[A-Z][A-Z0-9_]{0,95}\z/D', $value) === 1;
@@ -149,10 +183,10 @@ final class JourneyBatchProcessor
         if (!self::diagnosticCode($value)) return null;
         if (array_key_exists($value, self::M11_LATENESS_DIAGNOSTIC_CODES)) return $value;
         foreach ([
-            'ADMIN_', 'ATTENDANCE_', 'AUTH_', 'BATCH_', 'CONFIG_', 'COVERAGE_', 'DATABASE_',
+            'ADMIN_', 'ATTENDANCE_', 'AUTH_', 'BATCH_', 'CONFIG_', 'COVERAGE_', 'DATABASE_', 'DEPLOYMENT_',
             'DAY_OFF_', 'DEVICE_', 'EFFECTIVE_', 'EXECUTION_', 'INPUT_', 'INVALID_',
             'J1_', 'J2_', 'JOURNEY_', 'LEVEL2_', 'MARIADB_', 'MODE_', 'MYSQL_', 'P1_', 'P2_',
-            'POLICY_', 'POSIX_', 'PREPROD_', 'PROCESSOR_', 'PUNCH_', 'SCHEDULE_', 'SERVICE_',
+            'POLICY_', 'POSIX_', 'PREPROD_', 'PRODUCTION_', 'PROCESSOR_', 'PUNCH_', 'REMOTE_SOURCE_', 'SCHEDULE_', 'SERVICE_',
             'SHIFT_', 'STATION_', 'TEMPORARY_', 'UNKNOWN_', 'UNRESOLVED_', 'UTC_', 'WORKER_',
             'WORKPLACE_',
         ] as $prefix) {
@@ -163,6 +197,7 @@ final class JourneyBatchProcessor
 
     private static function failureClass(?string $domainCode): string
     {
+        if (is_string($domainCode) && (str_starts_with($domainCode,'PRODUCTION_') || str_starts_with($domainCode,'PREPROD_') || str_starts_with($domainCode,'DEPLOYMENT_'))) return 'CONFIGURATION';
         return $domainCode !== null
             ? (self::M11_LATENESS_DIAGNOSTIC_CODES[$domainCode] ?? 'UNCLASSIFIED')
             : 'UNCLASSIFIED';
@@ -241,7 +276,14 @@ final class JourneyBatchProcessor
     {
         $decision = self::decision($preview);
         if (!in_array($decision['status'], ['READY', 'UP_TO_DATE'], true)) {
+            $rawBlockers = $decision['blockers'] ?? null;
             $codes = array_filter((array)($decision['blockers'] ?? []), self::diagnosticCode(...));
+            if ($rawBlockers === ['J1_WINDOW_NOT_OPEN']) {
+                throw new JourneyBatchWindowNotOpen([
+                    'reason'=>'J1_WINDOW_NOT_OPEN',
+                    'blockers'=>['J1_WINDOW_NOT_OPEN'],
+                ]);
+            }
             throw new JourneyBatchPreflightBlocked([
                 'reason' => self::diagnosticCode($decision['reason'] ?? null) ? $decision['reason'] : 'UNKNOWN_PLAN_REASON',
                 'blockers' => array_values($codes),

@@ -58,8 +58,10 @@ Importar en este orden en el schema sintético apropiado. No importar propuestas
 13. Confirmar ausentes los tres parámetros M11 en `information_schema.COLUMNS`; aplicar `docs/v2/CHECADOR_V2_J1_V11_M11_MIGRATION_20261126.sql` exclusivamente en el esquema efímero recién creado para obtener `early_entry_allowed_minutes`, `duplicate_punch_window_minutes` y `exit_priority_window_minutes`. El propio SQL es referencia y no autorización de ejecución en ningún entorno persistente.
 14. `migraciones/v2/2026_10_07_000001_create_v2_journey_pairing_tables.sql`.
 15. `migraciones/v2/2026_10_07_000002_create_v2_journey_calculation_tables.sql`.
+16. `migraciones/v2/2026_10_07_000003_create_v2_administrative_incidences_tables.sql` (the batch's automatic-lateness stage reads this schema).
+17. `migraciones/v2/2026_10_07_000004_create_v2_administrative_provenance_tables.sql` (the batch preflight reads `op_rh_v2_evaluaciones_incidencias`; apply only in a fresh synthetic schema where its backfill has no source rows).
 
-Importar una entrada a la vez y detenerse ante cualquier error; no aplicar rollback ni destruir tablas como recuperación automática de una importación fallida. Los runners incorporan fixtures sintéticos sobre el schema vacío. T11 y T17 requieren cada uno un schema batch sin datos iniciales; ejecutar cada uno en una instancia/schema sintético nuevo, no sobre un schema que otro runner ya pobló.
+Importar una entrada a la vez y detenerse ante cualquier error; no aplicar rollback ni destruir tablas como recuperación automática de una importación fallida. Los runners incorporan fixtures sintéticos sobre el schema vacío. T11 y T17 requieren cada uno un schema batch sin datos iniciales; ejecutar cada uno en una instancia/schema sintético nuevo, no sobre un schema que otro runner ya pobló. Las pruebas J1 y J2 también deben usar instancias nuevas e independientes: sus RAW inmutables comparten fechas fijas y el J1 puede cambiar la evidencia Level 2 que usa J2.
 
 ## Ejecutar con autorización explícita
 
@@ -72,7 +74,9 @@ php tests/test_mariadb_isolation_guard_tests.php
 php tests/v2_r3b_membership_fixture_schema_tests.php
 php tests/v2_r3b_isolation_guard_negative_integration_tests.php
 php tests/v2_journey_batch_t01_mariadb_tests.php
+# Run each J1/J2 runtime command against a new TEST_ROOT and empty legacy test schema.
 php tests/v2_journey_pairing_runtime_tests.php
+# Restart MariaDB, re-import the DDL, then run J2 before any test inserts same-date RAW rows.
 php tests/v2_journey_calculation_runtime_tests.php
 # T11 requires a separate new TEST_ROOT and empty batch schema; re-import DDL first.
 php tests/v2_journey_batch_t11_recovery_mariadb_tests.php

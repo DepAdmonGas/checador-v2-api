@@ -54,6 +54,13 @@ $run = static function(array $config, array $options, array $environment) use ($
     return [proc_close($p),$out,$err];
 };
 try {
+    $stateDir=sys_get_temp_dir().'/journey-state-'.bin2hex(random_bytes(6)); mkdir($stateDir,0700);
+    $stateLink=$stateDir.'-link'; symlink($stateDir,$stateLink);
+    try {
+        $check(journeyBatchCheckpointDirectory(['checkpoint_directory'=>$stateDir],$file)===$stateDir, 'batch checkpoint accepts an explicit private state directory');
+        try { journeyBatchCheckpointDirectory(['checkpoint_directory'=>$stateLink],$file); $check(false,'batch checkpoint rejects a symlink state directory'); }
+        catch (RuntimeException $error) { $check($error->getMessage()==='BATCH_STATE_DIRECTORY_DENIED', 'batch checkpoint rejects a symlink state directory'); }
+    } finally { unlink($stateLink); rmdir($stateDir); }
     $single=['--dry-run','--station=1','--worker=1','--date=2026-11-27'];
     foreach (['--dry-run','--batch-dry-run'] as $mode) {
         $opts=$mode==='--dry-run'?$single:[$mode];
@@ -85,6 +92,62 @@ try {
         $detail=$diagnostic($err);
         $check($code===2 && in_array($detail['domain_code']??null,['EXECUTION_DISABLED','BATCH_EXECUTION_DISABLED'],true), $opts[0].' disabled before DB');
     }
+    [$code,$out,$err]=$run($base,['--remote-source','--batch-execute'],['APP_ENV'=>'local']);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='REMOTE_SOURCE_BATCH_EXECUTION_DISABLED', 'remote-source batch execute requires its independent configuration and environment gates');
+    $remoteEnabled=array_replace($base,['execution_enabled'=>true,'batch_execution_enabled'=>true,'remote_source_execution_enabled'=>true,
+        'remote_source_batch_execution_enabled'=>true,'batch_from_local_date'=>'2026-12-01']);
+    $remoteEnabledEnv=['APP_ENV'=>'local','DB_NAME'=>'not_authorized','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED'=>'1','CHECADOR_REMOTE_SOURCE_BATCH_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED'=>'1','CHECADOR_J1_V12_PERSISTENCE_ENABLED'=>'1',
+        'CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED'=>'1'];
+    [$code,$out,$err]=$run($remoteEnabled,['--remote-source','--batch-execute'],$remoteEnabledEnv);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', 'fully enabled remote-source batch gates reach only the database identity boundary');
+    [$code,$out,$err]=$run($base,['--remote-source','--batch-dry-run'],['APP_ENV'=>'production']);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='REMOTE_SOURCE_LOCAL_ONLY', 'remote-source batch dry-run rejects nonlocal profile');
+    [$code,$out,$err]=$run($base,['--remote-source','--batch-dry-run'],['APP_ENV'=>'local','DB_NAME'=>'not_authorized']);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', 'remote-source batch local mode progresses only to the database identity boundary');
+    $production=array_replace($base,[
+        'environment'=>'production','service_id'=>'journey-production','principal_type'=>'SERVICE','principal_id'=>1,
+        'database'=>'synthetic_production_schema','sql_account'=>'synthetic_journey@localhost','socket'=>'/run/mysqld/mysqld.sock',
+        'execution_enabled'=>true,'batch_execution_enabled'=>true,'remote_source_execution_enabled'=>true,
+        'remote_source_batch_execution_enabled'=>true,'batch_from_local_date'=>'2026-12-01',
+    ]);
+    $invalidProduction=array_replace($production,['sql_account'=>'root@%']);
+    [$code,$out,$err]=$run($invalidProduction,['--batch-dry-run'],['APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema']);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='SERVICE_SCOPE_DENIED','production profile rejects an invalid SQL principal before connection');
+    [$code,$out,$err]=$run($production,['--batch-execute'],[
+        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_J1_V11_PERSISTENCE_ENABLED'=>'1','CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED'=>'1',
+    ]);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_BATCH_EXECUTION_DISABLED','production batch write remains behind its environment-specific gate (observed '.json_encode($detail).')');
+    [$code,$out,$err]=$run($production,['--remote-source','--batch-execute'],[
+        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_J1_V12_PERSISTENCE_ENABLED'=>'1','CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED'=>'1',
+        'CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED'=>'1','CHECADOR_REMOTE_SOURCE_BATCH_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED'=>'1','CHECADOR_JOURNEY_BATCH_PRODUCTION_EXECUTION_ENABLED'=>'1',
+    ]);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_REMOTE_SOURCE_BATCH_DISABLED','production remote-source batch has a separate environment gate (observed '.json_encode($detail).')');
+    [$code,$out,$err]=$run($production,['--execute','--station=1','--worker=1','--date=2026-12-22'],[
+        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_J1_V11_PERSISTENCE_ENABLED'=>'1',
+    ]);
+    $detail=$diagnostic($err);
+    $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_EXECUTION_DISABLED','production single-run writes remain behind their environment-specific gate (observed '.json_encode($detail).')');
+    [$code,$out,$err]=$run($production,['--remote-source','--execute','--station=1','--worker=1','--date=2026-12-22'],[
+        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED'=>'1','CHECADOR_J1_V12_PERSISTENCE_ENABLED'=>'1',
+        'CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED'=>'1','CHECADOR_JOURNEY_PRODUCTION_EXECUTION_ENABLED'=>'1',
+        'CHECADOR_REMOTE_SOURCE_PRODUCTION_EXECUTION_ENABLED'=>'1',
+    ]);
+    $detail=$diagnostic($err);
+    $check($code===2 && in_array($detail['domain_code']??null,['PRODUCTION_AUTHORIZATION_DENIED','DEPLOYMENT_PATH_DENIED'],true),'remote-source production single run requires a root-authorized target identity before connection (exit '.$code.', observed '.json_encode($detail).')');
     // A valid Fedora identity progresses past the scope guard to the database boundary.
     [$code,$out,$err]=$run($base,$single,['DB_NAME'=>'not_authorized']);
     $detail=$diagnostic($err);

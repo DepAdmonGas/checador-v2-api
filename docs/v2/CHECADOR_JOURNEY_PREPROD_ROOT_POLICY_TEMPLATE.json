@@ -1,0 +1,9 @@
+{
+  "environment": "preprod",
+  "service_id": "journey-preprod",
+  "profile_authorized": false,
+  "dry_run_authorized": false,
+  "single_write_authorized": false,
+  "batch_write_authorized": false,
+  "host_identity": "<64-character-sha256-from-read-only-host-identity>"
+}

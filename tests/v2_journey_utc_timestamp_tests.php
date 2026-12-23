@@ -16,7 +16,7 @@ foreach ([new UtcConnection(false),new UtcConnection(true,'SYSTEM'),new UtcConne
     try { JourneyEnvironmentProfile::requireUtcSession($bad); $blocked=false; } catch (RuntimeException $e) { $blocked=$e->getMessage()==='UTC_SESSION_UNAVAILABLE'; }
     $test($blocked && $bad->closed,'session failure denies and closes connection');
 }
-$expect=['op_rh_v2_pareos_jornada'=>2,'op_rh_v2_pareos_segmentos'=>1,'op_rh_v2_pareos_marcaciones_asociadas'=>3,'op_rh_v2_calculos_jornada'=>1,'op_rh_v2_calculos_segmentos'=>1];
+$expect=['op_rh_v2_pareos_jornada'=>2,'op_rh_v2_pareos_segmentos'=>1,'op_rh_v2_pareos_marcaciones_asociadas'=>3,'op_rh_v2_calculos_jornada'=>2,'op_rh_v2_calculos_segmentos'=>1];
 $source=file_get_contents(__DIR__.'/../modelo/v2/journey/JourneyPairingService.php').file_get_contents(__DIR__.'/../modelo/v2/journey/JourneyCalculationService.php');
 foreach ($expect as $table=>$count) {
     preg_match_all('/INSERT\s+INTO\s+'.preg_quote($table,'/').'\s*\(([^)]*)\)\s*VALUES\s*\((.*?)\)\s*"/is',$source,$matches,PREG_SET_ORDER);

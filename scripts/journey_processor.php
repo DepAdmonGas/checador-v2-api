@@ -7,17 +7,20 @@ require_once __DIR__.'/JourneyBatchProcessor.php';
 $diagnosticStage = 'cli_arguments';
 $diagnosticScope = [];
 if ($argc === 2 && $argv[1] === '--help') {
-    echo "Usage: php scripts/journey_processor.php --dry-run|--execute --config=FILE --station=N --worker=N --date=YYYY-MM-DD\n       php scripts/journey_processor.php --batch-dry-run|--batch-execute --config=FILE\n";
+    echo "Usage: php scripts/journey_processor.php --dry-run|--execute [--remote-source] --config=FILE --station=N --worker=N --date=YYYY-MM-DD\n       php scripts/journey_processor.php [--remote-source] --batch-dry-run|--batch-execute --config=FILE\n";
     exit(0);
 }
 try {
-    $opts = getopt('', ['dry-run', 'execute', 'batch-dry-run', 'batch-execute', 'config:', 'station:', 'worker:', 'date:']);
+    $opts = getopt('', ['dry-run', 'execute', 'remote-source', 'batch-dry-run', 'batch-execute', 'config:', 'station:', 'worker:', 'date:']);
+    $remoteSourceMode = isset($opts['remote-source']);
     if (isset($opts['batch-dry-run']) || isset($opts['batch-execute'])) {
         $diagnosticStage = 'batch_cli';
         require_once __DIR__.'/journey_batch_runtime.php';
-        exit(journeyBatchMain($opts,$argc));
+        exit(journeyBatchMain($opts,$argc,$remoteSourceMode));
     }
-    if (isset($opts['dry-run']) === isset($opts['execute']) || count($opts) !== 5 || $argc !== 6) throw new RuntimeException('MODE_REQUIRED');
+    $expectedOptions = $remoteSourceMode ? 6 : 5;
+    $expectedArgc = $remoteSourceMode ? 7 : 6;
+    if (isset($opts['dry-run']) === isset($opts['execute']) || count($opts) !== $expectedOptions || $argc !== $expectedArgc) throw new RuntimeException('MODE_REQUIRED');
     if (!function_exists('posix_geteuid')) throw new RuntimeException('POSIX_REQUIRED');
     $path = $opts['config'];
     if (!is_string($path) || !str_starts_with($path, '/') || is_link($path)) throw new RuntimeException('INVALID_CONFIG');
@@ -39,15 +42,30 @@ try {
     JourneyEnvironmentProfile::validate($config, posix_geteuid(), $station);
     $coverageAuthorizationContext = ['principal_type'=>'SERVICE','service_id'=>$config['service_id'],'system_uid'=>posix_geteuid(),'stations'=>$config['stations']];
     if (isset($opts['execute']) && (($config['execution_enabled'] ?? false) !== true || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED') !== '1')) throw new RuntimeException('EXECUTION_DISABLED');
-    $isPreprod = ($config['environment'] ?? 'development') === 'preprod';
-    $isE2e = !$isPreprod && getenv('APP_ENV') === 'test' && getenv('CHECADOR_E2E_ISOLATED') === '1' && getenv('DB_HOST') === 'localhost' && getenv('DB_NAME') === 'checador_batch_isolated_v1';
-    if (!$isPreprod && !$isE2e && (!in_array(getenv('DB_HOST'), ['localhost','127.0.0.1','::1'], true) || getenv('DB_NAME') !== 'bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
+    if (isset($opts['execute']) && $remoteSourceMode && (($config['remote_source_execution_enabled'] ?? false) !== true
+        || getenv('CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED') !== '1'
+        || getenv('CHECADOR_J1_V12_PERSISTENCE_ENABLED') !== '1'
+        || getenv('CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED') !== '1')) throw new RuntimeException('REMOTE_SOURCE_EXECUTION_DISABLED');
+    $environment = (string)($config['environment'] ?? 'development');
+    $isPreprod = $environment === 'preprod';
+    $isProduction = $environment === 'production';
+    $deploymentProfile = $isPreprod || $isProduction;
+    $isE2e = !$deploymentProfile && getenv('APP_ENV') === 'test' && getenv('CHECADOR_E2E_ISOLATED') === '1' && getenv('DB_HOST') === 'localhost' && getenv('DB_NAME') === 'checador_batch_isolated_v1';
+    if (isset($opts['execute']) && $isPreprod && getenv('CHECADOR_JOURNEY_PREPROD_EXECUTION_ENABLED') !== '1') throw new RuntimeException('PREPROD_EXECUTION_DISABLED');
+    if (isset($opts['execute']) && $isProduction && getenv('CHECADOR_JOURNEY_PRODUCTION_EXECUTION_ENABLED') !== '1') throw new RuntimeException('PRODUCTION_EXECUTION_DISABLED');
+    if (isset($opts['execute']) && $remoteSourceMode && $isPreprod && getenv('CHECADOR_REMOTE_SOURCE_PREPROD_EXECUTION_ENABLED') !== '1') throw new RuntimeException('PREPROD_REMOTE_SOURCE_EXECUTION_DISABLED');
+    if (isset($opts['execute']) && $remoteSourceMode && $isProduction && getenv('CHECADOR_REMOTE_SOURCE_PRODUCTION_EXECUTION_ENABLED') !== '1') throw new RuntimeException('PRODUCTION_REMOTE_SOURCE_EXECUTION_DISABLED');
+    if (!$deploymentProfile && !$isE2e && (!in_array(getenv('DB_HOST'), ['localhost','127.0.0.1','::1'], true) || getenv('DB_NAME') !== 'bd_admongas')) throw new RuntimeException('DATABASE_SCOPE_DENIED');
     $diagnosticStage = 'database_connect';
     require_once __DIR__ . '/../modelo/BD.php';
     require_once __DIR__ . '/../modelo/v2/shift/ScheduleResolutionService.php';
     if ($isPreprod) {
         [$db, $hostIdentity, $databaseIdentity] = JourneyEnvironmentProfile::connectPreprod($config, isset($opts['execute']) ? 'single_write' : 'dry_run');
         $coverageAuthorizationContext['preprod_verified'] = true;
+    } elseif ($isProduction) {
+        [$db, $hostIdentity, $databaseIdentity, $productionExpectedIdentity] = JourneyEnvironmentProfile::connectProduction($config, isset($opts['execute']) ? 'single_write' : 'dry_run');
+        $coverageAuthorizationContext['production_verified'] = true;
+        $coverageAuthorizationContext['production_expected_identity'] = $productionExpectedIdentity;
     } else {
         $db = (new BD())->conectarBD();
         $databaseIdentity=$db->query('SELECT DATABASE() AS database_name')->fetch_assoc();
@@ -59,6 +77,26 @@ try {
     }
     $diagnosticStage = 'utc_session';
     JourneyEnvironmentProfile::requireUtcSession($db);
+    if ($remoteSourceMode) {
+        if (!$deploymentProfile && !$isE2e && (strtolower(trim((string)(getenv('APP_ENV') ?: ''))) !== 'local'
+            || ($databaseIdentity['database_name'] ?? null) !== 'bd_admongas')) throw new RuntimeException('REMOTE_SOURCE_LOCAL_ONLY');
+        require_once __DIR__.'/RemoteJourneyCliProcessor.php';
+        $processor = new RemoteJourneyCliProcessor($db, $coverageAuthorizationContext);
+        if (isset($opts['execute'])) {
+            require_once __DIR__.'/JourneyBatchProcessor.php';
+            require_once __DIR__.'/journey_batch_runtime.php';
+            $diagnosticStage = 'remote_source_execute';
+            $result = $processor->execute((int)$worker, (int)$station, $date);
+            $result['service_id'] = $config['service_id'];
+            echo json_encode($result, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
+            $db->close();
+            exit(($result['status'] ?? null) === 'BLOCKED' ? 3 : 0);
+        }
+        $diagnosticStage = 'remote_source_dry_run';
+        echo json_encode($processor->dryRun((int)$worker, (int)$station, $date), JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
+        $db->close();
+        exit(0);
+    }
     if (isset($opts['execute'])) {
         $schedule = (new ScheduleResolutionService($db))->resolveSchedule($worker, $station, $date);
         if (!in_array($schedule['estado_jornada'] ?? '', ['SCHEDULED', 'DAY_OFF'], true)) throw new RuntimeException('SCHEDULE_NOT_EVALUABLE');

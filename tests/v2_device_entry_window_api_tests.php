@@ -406,6 +406,29 @@ assert_test(
     'Salida legítima autorizada con ALLOW_EXIT sin aplicar ventana de entrada anticipada'
 );
 
+// A previously persisted Portal3/Telegram RAW is server-side evidence even
+// when the Windows client omits the optional pending_local_punches_* query.
+$service->mockPunches = [[
+    'id' => 12,
+    'id_dispositivo' => null,
+    'id_estacion_resuelta' => 1,
+    'source_timestamp_raw' => null,
+    'metodo_captura' => 'PORTAL_TELEGRAM_VERIFIED',
+    'ocurrido_at_utc' => '2026-10-19 19:55:00',
+    'validation_flags' => '["PORTAL_SOURCE_COMPLETENESS_UNKNOWN"]'
+]];
+$resRemotePriorWithoutClientPendingFields = $service->evaluateEntryWindow(
+    2, 1, 'America/Mexico_City', '150', null, 0, null, null, $mockNowExit
+);
+assert_test(
+    $resRemotePriorWithoutClientPendingFields['success'] === true
+    && $resRemotePriorWithoutClientPendingFields['data']['gatekeeper_action'] === 'ALLOW_EXIT'
+    && $resRemotePriorWithoutClientPendingFields['data']['should_record_punch'] === true,
+    'TEST_MIXED_REMOTE_PRIOR_WITH_LEGACY_OPTIONAL_FIELDS',
+    'La marcación Telegram ya persistida participa en Gatekeeper sin exigir pending_local_punches_* al Lector 2.3.2'
+);
+$service->mockPunches = [];
+
 // -------------------------------------------------------------------------
 // PRUEBA 10: Trabajador UNSCHEDULED (Decisión C)
 // -------------------------------------------------------------------------

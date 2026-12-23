@@ -10,6 +10,9 @@ class Level2ServerController {
     // POST /api/v2/devices/generations
     public function handleRegisterGeneration() {
         header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('Expires: 0');
 
         $deviceIdHeader = $_SERVER['HTTP_X_DEVICE_ID'] ?? '';
         $credentialKeyHeader = $_SERVER['HTTP_X_CREDENTIAL_KEY'] ?? '';
@@ -93,6 +96,9 @@ class Level2ServerController {
     // POST /api/v2/devices/telemetry
     public function handleIngestTelemetry() {
         header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('Expires: 0');
 
         $deviceIdHeader = $_SERVER['HTTP_X_DEVICE_ID'] ?? '';
         $credentialKeyHeader = $_SERVER['HTTP_X_CREDENTIAL_KEY'] ?? '';
@@ -199,6 +205,9 @@ class Level2ServerController {
     // GET /api/v2/devices/context
     public function handleGetDeviceContext() {
         header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('Expires: 0');
 
         $deviceIdHeader = $_SERVER['HTTP_X_DEVICE_ID'] ?? '';
         $credentialKeyHeader = $_SERVER['HTTP_X_CREDENTIAL_KEY'] ?? '';
@@ -253,7 +262,9 @@ class Level2ServerController {
     // GET /api/v2/level2/window-status
     public function handleGetWindowStatus() {
         header('Content-Type: application/json; charset=utf-8');
-        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+        header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('Expires: 0');
 
         $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
         $classBD = new BD();

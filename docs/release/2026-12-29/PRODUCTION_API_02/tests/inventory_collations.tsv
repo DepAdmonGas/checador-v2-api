@@ -1,0 +1,6 @@
+op_rh_localidades	utf8mb3_general_ci
+op_rh_personal	utf8mb3_spanish_ci
+op_rh_puestos	utf8mb3_spanish_ci
+tb_estaciones	latin1_swedish_ci
+tb_puestos	latin1_swedish_ci
+tb_usuarios	latin1_swedish_ci

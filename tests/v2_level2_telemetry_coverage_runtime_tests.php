@@ -478,21 +478,35 @@ try {
         $fail
     );
 
-    $unsyncedResult = l2_telemetry_evaluate_health_case(
-        $service,
-        $db,
-        [$windowFrom, $middle, $windowTo],
-        [$healthy, $healthy, $healthy],
-        ['SYNCED', 'UNSYNCED', 'SYNCED']
-    );
-    l2_telemetry_assert(
-        $unsyncedResult['window_level2_status'] === 'UNKNOWN'
-            && $unsyncedResult['time_window_attribution'] === 'DEGRADED',
-        'L2T16',
-        'An explicitly unsynchronized clock remains degraded even when timestamps are close',
-        $pass,
-        $fail
-    );
+    foreach (['DRIFT_WARNING', 'UNSYNCED', 'NTP_UNAVAILABLE'] as $clockStatus) {
+        $clockStation = random_int(1000000, 1900000000);
+        $clockFixture = l2_telemetry_fixture($service, $db, $clockStation);
+        l2_telemetry_submit($service, $db, $clockFixture, 1, $windowFrom, $healthy, 'SYNCED');
+        l2_telemetry_submit($service, $db, $clockFixture, 2, $middle, $healthy, $clockStatus);
+        l2_telemetry_submit($service, $db, $clockFixture, 3, $windowTo, $healthy, 'SYNCED');
+        $clockResult = $service->evaluarVentanaNivel2($db, $clockStation, $windowFrom, $windowTo);
+        $storedClock = $db->prepare('SELECT clock_status FROM op_rh_v2_dispositivo_telemetria WHERE id_dispositivo = ? AND device_generation = ? AND telemetry_sequence = 2 LIMIT 1');
+        $clockDeviceId = (int)$clockFixture['device_id'];
+        $clockGeneration = (string)$clockFixture['generation'];
+        $storedClock->bind_param('is', $clockDeviceId, $clockGeneration);
+        $storedClock->execute();
+        $storedClockStatus = $storedClock->get_result()->fetch_assoc()['clock_status'] ?? null;
+        $storedClock->close();
+        $case = match ($clockStatus) {
+            'DRIFT_WARNING' => 'L2T23',
+            'UNSYNCED' => 'L2T16',
+            default => 'L2T24',
+        };
+        l2_telemetry_assert(
+            $storedClockStatus === $clockStatus
+                && $clockResult['window_level2_status'] === 'UNKNOWN'
+                && $clockResult['time_window_attribution'] === 'DEGRADED',
+            $case,
+            $clockStatus . ' is stored exactly and degrades temporal attribution even when timestamps are close',
+            $pass,
+            $fail
+        );
+    }
 
     $invalidWindow = $service->evaluarVentanaNivel2($db, $positiveStation, 'not-a-date', $windowTo);
     $reversedWindow = $service->evaluarVentanaNivel2($db, $positiveStation, $windowTo, $windowFrom);

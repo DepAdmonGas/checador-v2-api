@@ -132,8 +132,8 @@ try {
 
     // 6. Test Evaluación de Ventana Nivel 2 y Manifiesto Canónico (AUTH2-G, AUTH2-H, AUTH2-I)
     // Para Estación 1 en Agosto sólo el dispositivo 101 está asignado, registramos telemetría y secuencia para 101 en Agosto
-    $conexion->query("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, referencia_externa_personal, source_timestamp_raw, recibido_at_utc) VALUES 
-    ('ev-l2-004', 101, 1, 'EMP-4', '2026-08-01 08:00:00', '2026-08-01 08:00:05') ON DUPLICATE KEY UPDATE event_uuid=event_uuid");
+    $conexion->query("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, referencia_externa_personal, source_timestamp_raw, source_timezone_reported, effective_timezone, ocurrido_at_utc, recibido_at_utc) VALUES
+    ('ev-l2-004', 101, 1, 'EMP-4', '2026-08-01 08:00:00', 'UTC', 'UTC', '2026-08-01 08:00:00', '2026-08-01 08:00:05') ON DUPLICATE KEY UPDATE event_uuid=event_uuid");
     $idEv4 = (int)$conexion->query("SELECT id FROM op_rh_v2_marcaciones_crudas WHERE event_uuid = 'ev-l2-004'")->fetch_assoc()['id'];
     $l2Service->procesarSecuenciaNivel2($conexion, $idEv4, 101, 'gen-101-v1', 1);
 

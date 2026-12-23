@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Checador V2 source-aware journey reconciliation
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+Persistent=true
+Unit=checador-journey.service
+
+[Install]
+WantedBy=timers.target

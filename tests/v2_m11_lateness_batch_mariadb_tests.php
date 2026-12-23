@@ -213,6 +213,7 @@ foreach ([[$auth03WorkplaceMaster,$policyId],[$auth03PhysicalMaster,$policyId],[
 echo 'AUTH03_LOCALITY_SQL_PASS '.json_encode(['master_id_localidad_column'=>$masterLocalityColumns,'physical_station_id'=>$physical,'canonical_locality_id'=>$station,'workplace_master_id_estacion'=>$station,'physical_locality_mapping_verified'=>$resolvedPhysicalLocality,'workplace_application'=>$auth03WorkplaceApps,'physical_id_misbound_applications'=>$auth03PhysicalApps,'foreign_null_station_worker_applications'=>$auth03ForeignApps,'null_workplace_scope_rejected'=>$auth03NullRejected,'null_workplace_applications'=>$auth03NullApps]).PHP_EOL;
 $provenanceService=new \modelo\v2\journey\AdministrativeEvaluationService($db);
 $provenanceCheck=new ReflectionMethod($provenanceService,'assertIncidenceProvenanceForShift');
+$materializeProvenance=new ReflectionMethod($provenanceService,'materializeActiveIncidenceApplicationsForShift');
 $calculationContext=$db->query('SELECT id_jornada_programada,id_personal,id_estacion,fecha_jornada_local FROM op_rh_v2_calculos_jornada WHERE id='.(int)$latestAdmin['id_calculo_jornada'])->fetch_assoc();
 $shiftContext=$db->query('SELECT tipo_jornada FROM op_rh_v2_jornadas_programadas WHERE id='.(int)$latestAdmin['id_jornada_programada'])->fetch_assoc();
 $expectProvenanceReject=static function(array $candidate,string $expected)use($provenanceCheck,$provenanceService,$calculationContext,$shiftContext):void {
@@ -221,6 +222,57 @@ $expectProvenanceReject=static function(array $candidate,string $expected)use($p
     throw new RuntimeException('P01_INVALID_PROVENANCE_ACCEPTED '.$expected);
 };
 $validProvenance=$readCurrentApplication;
+$historyNumlista=991003;
+$db->query("INSERT INTO tb_estaciones(numlista,nombre,estatus) VALUES($historyNumlista,'Synthetic M11 history',0)");
+$db->query("INSERT INTO op_rh_localidades(numlista,localidad,recuperacion_vapores) VALUES($historyNumlista,'Synthetic M11 history','')");$historyStation=(int)$db->insert_id;
+$stmt=$db->prepare("INSERT INTO op_rh_v2_localidades_zonas_horarias(id_localidad,timezone_iana,valido_desde) VALUES(?,?,'2026-01-01')");$stmt->bind_param('is',$historyStation,$zone);$stmt->execute();$stmt->close();
+$historyRules=json_encode(['AUTHORIZED_LATENESS'=>true,'AUTHORIZED_EARLY_DEPARTURE'=>false,'VACATION'=>true,'PERMISSION'=>true,'DISABILITY'=>true,'OFFICIAL_MISSION'=>true],JSON_THROW_ON_ERROR);
+$historyPolicies=[];
+foreach([[3,'2026-11-27',null],[4,'2026-12-04',null],[5,'2026-12-05',null],[6,'2026-12-08',$historyRules]] as [$version,$effective,$rules]) {
+    $stmt=$db->prepare('INSERT INTO op_rh_v2_attendance_policy_versions(workplace_id,policy_version,effective_from_local_date,timezone_id,retardo_tolerance_minutes,possible_absence_threshold_minutes,incidence_deadline_days,actor_portal_user_id,source,idempotency_key,early_entry_allowed_minutes,duplicate_punch_window_minutes,exit_priority_window_minutes,incidence_authorization_rules_json) VALUES(?,?,?,?,20,120,5,1,\'TEST\',?,0,5,60,?)');
+    $idempotency='synthetic-history-policy-'.$version;$stmt->bind_param('iissss',$historyStation,$version,$effective,$zone,$idempotency,$rules);$stmt->execute();$historyPolicies[$version]=(int)$stmt->insert_id;$stmt->close();
+}
+$historicalCases=[
+    ['case'=>'INCIDENCE_1','worker'=>990101,'type'=>'VACATION','from'=>'2026-11-30','to'=>'2026-12-03','revision_number'=>2,'policy_version'=>3,'with_pending'=>true,'with_application'=>false],
+    ['case'=>'INCIDENCE_2','worker'=>990102,'type'=>'AUTHORIZED_LATENESS','from'=>'2026-12-04','to'=>'2026-12-04','revision_number'=>2,'policy_version'=>4,'with_pending'=>true,'with_application'=>false],
+    ['case'=>'INCIDENCE_3','worker'=>990103,'type'=>'AUTHORIZED_LATENESS','from'=>'2026-12-08','to'=>'2026-12-08','revision_number'=>1,'policy_version'=>6,'with_pending'=>false,'with_application'=>true],
+    ['case'=>'INCIDENCE_4','worker'=>990104,'type'=>'AUTHORIZED_LATENESS','from'=>'2026-12-09','to'=>'2026-12-09','revision_number'=>1,'policy_version'=>6,'with_pending'=>false,'with_application'=>true],
+];
+$historicalResults=[];
+foreach($historicalCases as $case) {
+    $currentDate=$case['from'];$endDate=$case['to'];$workerId=$case['worker'];$type=$case['type'];$revisionNumber=$case['revision_number'];$policyIdForCase=$historyPolicies[$case['policy_version']];
+    $shiftStart=$currentDate.' 13:00:00';$shiftEnd=$currentDate.' 14:00:00';$segments=json_encode([['ordinal'=>1,'tipo_segmento'=>'WORK','scheduled_start_utc'=>$shiftStart,'scheduled_end_utc'=>$shiftEnd]],JSON_THROW_ON_ERROR);
+    $stmt=$db->prepare('INSERT INTO op_rh_v2_jornadas_programadas(id_personal,id_estacion,fecha_jornada_local,tipo_jornada,scheduled_start_utc,scheduled_end_utc,timezone_local,payload_segmentos_json) VALUES(?,?,?,\'SCHEDULED\',?,?,?,?)');
+    $stmt->bind_param('iisssss',$workerId,$historyStation,$currentDate,$shiftStart,$shiftEnd,$zone,$segments);$stmt->execute();$shiftId=(int)$stmt->insert_id;$stmt->close();
+    $uuid='synthetic-final-api-05-'.$case['case'];$status='ACTIVE';$scope='WORKER';$masterRevision=$revisionNumber;
+    $stmt=$db->prepare('INSERT INTO op_rh_v2_incidencias_maestro(uuid_incidencia,id_personal,id_estacion,tipo_incidencia,alcance_incidencia,fecha_inicio_local,fecha_fin_local,estado_actual,revision_actual) VALUES(?,?,NULL,?,?,?,?,\'ACTIVE\',?)');
+    $stmt->bind_param('sissssi',$uuid,$workerId,$type,$scope,$currentDate,$endDate,$masterRevision);$stmt->execute();$historyMasterId=(int)$stmt->insert_id;$stmt->close();
+    if($case['with_pending']) {
+        $pending='PENDING_APPROVAL';$creator=10;
+        $stmt=$db->prepare('INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,1,?,?,NULL,NULL,\'Synthetic request awaiting approval\')');
+        $stmt->bind_param('isi',$historyMasterId,$revisionNumber,$pending);$stmt->execute();$stmt->close();
+    }
+    $activeStatus='ACTIVE';$creator=10;$approver=11;$motive='Synthetic approved historical incidence';
+    $stmt=$db->prepare('INSERT INTO op_rh_v2_incidencias_revisiones(id_incidencia_maestro,revision_numero,estado_revision,creado_por_usuario_id,aprobado_por_usuario_id,id_politica_m11,motivo) VALUES(?,?,?,?,?,?,?)');
+    $stmt->bind_param('iisiiis',$historyMasterId,$revisionNumber,$activeStatus,$creator,$approver,$policyIdForCase,$motive);$stmt->execute();$revisionId=(int)$stmt->insert_id;$stmt->close();
+    if($case['with_application']) {
+        $stmt=$db->prepare("INSERT INTO op_rh_v2_incidencias_aplicaciones(id_incidencia_revision,id_jornada_programada,fecha_jornada_local,estado_aplicacion) VALUES(?,?,?,'APPLIED')");
+        $stmt->bind_param('iis',$revisionId,$shiftId,$currentDate);$stmt->execute();$applicationId=(int)$stmt->insert_id;$stmt->close();
+    } else $applicationId=0;
+    $calculation=['id_jornada_programada'=>$shiftId,'id_personal'=>$workerId,'id_estacion'=>$historyStation,'fecha_jornada_local'=>$currentDate];
+    try {
+        $returned=$materializeProvenance->invoke($provenanceService,$calculation,['tipo_jornada'=>'SCHEDULED']);
+        if(!$case['with_application']||!is_array($returned)||!in_array($applicationId,$returned,true))throw new RuntimeException('HISTORICAL_CASE_UNEXPECTED_ACCEPTANCE '.$case['case']);
+        $result='EXISTING_APPLICATION_PRESERVED';
+    } catch(Throwable $e) {
+        if($case['with_application']||!str_contains($e->getMessage(),'INCIDENCE_AUTHORIZATION_RULES_INVALID'))throw new RuntimeException('HISTORICAL_CASE_WRONG_RESULT '.$case['case'].' '.$e->getMessage());
+        $result='FIRST_APPLICATION_REJECTED_RULES_MISSING';
+    }
+    $applicationCount=(int)$db->query('SELECT COUNT(*) n FROM op_rh_v2_incidencias_aplicaciones WHERE id_incidencia_revision='.$revisionId)->fetch_assoc()['n'];
+    if($applicationCount!==($case['with_application']?1:0))throw new RuntimeException('HISTORICAL_APPLICATION_COUNT_CHANGED '.$case['case']);
+    $historicalResults[]=['case'=>$case['case'],'branch'=>$result,'m11_policy_version'=>$case['policy_version'],'application_count'=>$applicationCount];
+}
+echo 'M11_HISTORICAL_PROVENANCE_SYNTHETIC_PASS '.json_encode($historicalResults,JSON_UNESCAPED_SLASHES).PHP_EOL;
 $expectProvenanceReject(array_replace($validProvenance,['policy_workplace_id'=>$station2]),'INCIDENCE_POLICY_PROVENANCE_INVALID');
 $expectProvenanceReject(array_replace($validProvenance,['policy_effective_from_local_date'=>'2035-01-01']),'INCIDENCE_POLICY_PROVENANCE_INVALID');
 $expectProvenanceReject(array_replace($validProvenance,['incidence_authorization_rules_json'=>'{bad json']),'INCIDENCE_AUTHORIZATION_RULES_INVALID');

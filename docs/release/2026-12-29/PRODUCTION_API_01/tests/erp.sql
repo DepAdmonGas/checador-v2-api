@@ -1,0 +1,23 @@
+-- Subconjunto sintético de padres. No reproduce el ERP completo.
+CREATE TABLE tb_estaciones (numlista INT, nombre VARCHAR(50), estatus INT, id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB COLLATE latin1_swedish_ci;
+CREATE TABLE tb_puestos (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB COLLATE latin1_swedish_ci;
+CREATE TABLE tb_usuarios (id INT AUTO_INCREMENT PRIMARY KEY, id_puesto INT NOT NULL, fecha_nacimiento DATE NOT NULL, estatus INT NOT NULL DEFAULT 0, KEY(id_puesto)) ENGINE=InnoDB COLLATE latin1_swedish_ci;
+CREATE TABLE op_rh_localidades (numlista INT, id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB COLLATE utf8mb3_general_ci;
+CREATE TABLE op_rh_puestos (puesto VARCHAR(50), id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB COLLATE utf8mb3_spanish_ci;
+CREATE TABLE op_rh_personal (puesto INT, no_colaborador INT, nombre_completo VARCHAR(50), id INT AUTO_INCREMENT PRIMARY KEY, id_estacion INT NOT NULL, estado INT NOT NULL DEFAULT 1, KEY(id_estacion)) ENGINE=InnoDB COLLATE utf8mb3_spanish_ci;
+CREATE TABLE op_rh_personal_acceso (id INT AUTO_INCREMENT PRIMARY KEY, id_personal INT, huella TEXT) ENGINE=InnoDB COLLATE utf8mb3_spanish_ci;
+CREATE TABLE op_token_telegram (id INT AUTO_INCREMENT PRIMARY KEY, id_usuario INT NOT NULL, chat_id BIGINT, estatus INT, KEY(id_usuario)) ENGINE=InnoDB COLLATE utf8mb4_general_ci;
+CREATE TABLE tb_multiestacion_usuario (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, id_usuario INT NOT NULL UNIQUE, estaciones TEXT, activo INT) ENGINE=InnoDB COLLATE utf8mb4_unicode_ci;
+INSERT INTO tb_estaciones VALUES (1,NULL,0,1);
+INSERT INTO tb_puestos VALUES (1);
+INSERT INTO tb_usuarios (id,id_puesto,fecha_nacimiento) VALUES (1,1,'1980-01-01'), (2,1,'1980-01-02');
+INSERT INTO op_rh_localidades VALUES (1,1);
+INSERT INTO op_rh_puestos VALUES (NULL,1);
+INSERT INTO op_rh_personal (id,id_estacion) VALUES (1,1),(2,1);
+INSERT INTO op_rh_personal_acceso VALUES (1,1,NULL);
+INSERT INTO op_token_telegram VALUES (1,1,NULL,0);
+INSERT INTO tb_multiestacion_usuario VALUES (1,1,NULL,0);
+CREATE TABLE tb_modulos_config (id INT PRIMARY KEY, modulo_key VARCHAR(50), tipo VARCHAR(20), tipo_departamento VARCHAR(20), allow_all INT, activo INT, estaciones_soportadas TEXT) ENGINE=InnoDB;
+CREATE TABLE tb_multiestacion_puesto (id INT PRIMARY KEY, id_puesto INT, estaciones TEXT, activo INT) ENGINE=InnoDB;
+CREATE TABLE op_rh_personal_asistencia (id INT PRIMARY KEY) ENGINE=InnoDB COLLATE utf8mb3_spanish_ci;
+CREATE TABLE op_rh_personal_asistencia_incidencia (id INT PRIMARY KEY) ENGINE=InnoDB COLLATE utf8mb3_spanish_ci;

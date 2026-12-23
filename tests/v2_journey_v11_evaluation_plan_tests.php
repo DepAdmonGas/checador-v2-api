@@ -13,12 +13,14 @@ $events=[$punch(1,"$date 12:55:00"),$punch(2,"$date 21:00:00"),$punch(3,"$date 2
 $preview=static function(array $segments,array $p,?array $pol,bool $closed=false) use ($pairing): array {
     $r=$pairing->previewCandidatePositions($segments,$p,$pol,$closed,1,1005);
     $r['raw_punches']=$p; $r['window_started']=true;
+    $r['window_from_utc']=$segments[0]['scheduled_start_utc'];
+    $r['window_to_utc']=$segments[array_key_last($segments)]['scheduled_end_utc'];
     $r['level2_evidence']=$closed?['id_estacion'=>1,'window_from_utc'=>'2026-11-27 09:00:00','window_to_utc'=>'2026-11-28 01:00:00','window_level2_status'=>'VERIFIED','evaluation_ref'=>'ref1']:null;
     return $r;
 };
 $diagnostic=static function(array $seg,array $events,array $pol,bool $closed=false,bool $materialized=false) use ($preview,$key,$date): array {
     $p=[$key=>$preview($seg,$events,$pol,$closed)];$c=[];
-    foreach($seg as $s)$c[$key.':'.$s['ordinal']]=['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>$date,'segment'=>$s,'policy'=>$pol,'materialized'=>$materialized];
+    foreach($seg as $s)$c[$key.':'.$s['ordinal']]=['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>$date,'segment'=>$s,'policy'=>$pol,'materialized'=>$materialized,'window_from_utc'=>$seg[0]['scheduled_start_utc'],'window_to_utc'=>$seg[array_key_last($seg)]['scheduled_end_utc']];
     return ['candidate_segments'=>$c,'journey_previews'=>$p,'position_summary'=>JourneyV11OperationalContext::summarizePositionPreviews($p)];
 };
 $build=static fn($d,$claims=[],$latest=null,$p2=null,$p2ForLatest=null)=>JourneyV11EvaluationPlan::build($d,1005,1,$date,$claims,$latest,$p2,$p2ForLatest);
@@ -59,12 +61,13 @@ $lateSeg=[$segment('2026-11-27 19:30:00','2026-11-28 03:30:00')];
 $lateEntry=$punch(98,'2026-11-27 19:27:27');$lateOut=$punch(99,'2026-11-28 07:30:01');
 $lateOldPreview=$pairing->previewCandidatePositions($lateSeg,[$lateEntry,$lateOut],$policy,false,1,1005,[1=>'2026-11-28 07:30:01']);
 $lateOldPreview += ['raw_punches'=>[$lateEntry,$lateOut],'window_started'=>true,'level2_evidence'=>null,
+    'window_from_utc'=>$lateSeg[0]['scheduled_start_utc'],'window_to_utc'=>$lateSeg[0]['scheduled_end_utc'],
     'late_exit_upper_by_ordinal'=>[1=>'2026-11-28 07:30:01'],'late_exit_candidate_ids'=>[99]];
 $lateNextSeg=[$segment('2026-11-28 06:00:00','2026-11-28 14:00:00')];
 $lateNextPreview=$preview($lateNextSeg,[$lateOut],$policy,false);
 $lateDiagnostic=['candidate_segments'=>[
-    $lateKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>$lateDate,'segment'=>$lateSeg[0],'policy'=>$policy,'materialized'=>true],
-    $lateNextKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>'2026-11-28','segment'=>$lateNextSeg[0],'policy'=>$policy,'materialized'=>false],
+    $lateKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>$lateDate,'segment'=>$lateSeg[0],'policy'=>$policy,'materialized'=>true,'window_from_utc'=>$lateSeg[0]['scheduled_start_utc'],'window_to_utc'=>$lateSeg[0]['scheduled_end_utc']],
+    $lateNextKey.':1'=>['worker'=>1005,'station'=>1,'physical_station'=>1,'date'=>'2026-11-28','segment'=>$lateNextSeg[0],'policy'=>$policy,'materialized'=>false,'window_from_utc'=>$lateNextSeg[0]['scheduled_start_utc'],'window_to_utc'=>$lateNextSeg[0]['scheduled_end_utc']],
 ], 'journey_previews'=>[$lateKey=>$lateOldPreview,$lateNextKey=>$lateNextPreview]];
 $lateDiagnostic['position_summary']=JourneyV11OperationalContext::summarizePositionPreviews($lateDiagnostic['journey_previews']);
 $lateBuild=static fn($claims=[])=>JourneyV11EvaluationPlan::build($lateDiagnostic,1005,1,$lateDate,$claims,null,null);

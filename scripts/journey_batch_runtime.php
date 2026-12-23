@@ -17,6 +17,17 @@ function journeyBatchRestoreEmptyE2ePassword(): void {
     }
 }
 
+/** Checkpoint data belongs in a private state directory, separate from config. */
+function journeyBatchCheckpointDirectory(array $config,string $configPath): string {
+    $requested=$config['checkpoint_directory']??dirname($configPath);
+    if (!is_string($requested)||!str_starts_with($requested,'/')||is_link($requested)) throw new RuntimeException('BATCH_STATE_DIRECTORY_DENIED');
+    $real=realpath($requested); $stat=$real?lstat($real):false;
+    if (!$real||$real!==$requested||!is_dir($real)||!$stat||$stat['uid']!==posix_geteuid()||($stat['mode']&0022)!==0) {
+        throw new RuntimeException('BATCH_STATE_DIRECTORY_DENIED');
+    }
+    return $real;
+}
+
 /** Attest the actual connection with the same filesystem/process verifier used by other E2E paths. */
 function journeyBatchE2eDatabaseAttested(mysqli $db): bool {
     if (!journeyBatchE2eProfileRequested() || stripos($db->host_info, 'socket') === false) return false;
@@ -381,8 +392,30 @@ function journeyBatchBounds(mysqli $db,array $stations,?string $from): array {
 
 
 /** One candidate uses the same production path in the CLI and integration tests. */
-function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?array $coverageAuthorizationContext, ?string $latenessFrom = null): array {
+function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?array $coverageAuthorizationContext, ?string $latenessFrom = null, bool $remoteSource = false): array {
     ['worker'=>$w,'station'=>$s,'date'=>$d]=$scope;
+    if ($remoteSource) {
+        require_once __DIR__.'/RemoteJourneyCliProcessor.php';
+        $processor=new RemoteJourneyCliProcessor($db,$coverageAuthorizationContext);
+        if (!$execute) {
+            $preview=$processor->dryRun($w,$s,$d);
+            if (($preview['schedule_status']??null)!=='SCHEDULED') {
+                return ['status'=>'BLOCKED','reason'=>'SCHEDULE_NOT_EVALUABLE','schedule_status'=>$preview['schedule_status']??'UNKNOWN','read_only'=>true,'source'=>$preview['source']??null];
+            }
+            $j1=$preview['j1']??[]; $j2=$preview['j2']??[];
+            if (($j1['status']??null)==='BLOCKED') {
+                return ['status'=>'BLOCKED','reason'=>'J1_V12_EVALUATION_BLOCKED','blockers'=>$j1['reason_codes']??$j1['blockers']??[],'source'=>$preview['source']??null,'read_only'=>true];
+            }
+            $wouldWrite=(bool)($preview['materialization']['would_materialize']??false)
+                || (bool)($preview['source']['evidence_would_be_new']??false)
+                || (bool)($j1['would_persist']??false) || (bool)($j2['would_persist']??false);
+            return ['status'=>$wouldWrite?'READY':'UP_TO_DATE','reason'=>$wouldWrite?'SOURCE_AWARE_WRITE_REQUIRED':'SOURCE_AWARE_UP_TO_DATE',
+                'source'=>$preview['source']??null,'level2'=>$preview['level2']??null,'j1'=>$j1,'j2'=>$j2,'read_only'=>true];
+        }
+        $result=$processor->execute($w,$s,$d);
+        if (($result['status']??null)==='BLOCKED') return $result;
+        return $result+['status'=>'EXECUTED'];
+    }
     if (!$execute) {
         $preview=journeyProcessorDryRun($db,$w,$s,$d,$coverageAuthorizationContext);
         if (($preview['schedule_status']??null)==='DAY_OFF') {
@@ -436,37 +469,39 @@ function journeyBatchProcessScope(mysqli $db, array $scope, bool $execute, ?arra
 
 
 /** Execute a batch page after the caller has authenticated the runtime and database. */
-function journeyBatchRunCycle(mysqli $db, array $config, array $stations, ?string $from, bool $execute, bool $isPreprod, ?JourneyBatchCheckpoint $checkpoint): int {
+function journeyBatchRunCycle(mysqli $db, array $config, array $stations, ?string $from, bool $execute, bool $isPreprod, ?JourneyBatchCheckpoint $checkpoint, bool $remoteSource = false, bool $isProduction = false, ?array $productionExpectedIdentity = null): int {
     $latenessFrom=$config['automatic_lateness_from_local_date']??null;
     if ($latenessFrom!==null && !JourneyBatchProcessor::dateValid($latenessFrom)) throw new RuntimeException('INVALID_LATENESS_START_DATE');
     try {
         $state=$checkpoint?->load();
         if (!$db->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ') || !$db->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY')) throw new RuntimeException('BATCH_SNAPSHOT_UNAVAILABLE');
         try {
-            if ($state===null) $state=['cursor'=>JourneyBatchProcessor::start(journeyBatchBounds($db,$stations,$from)),'cycle'=>1,'blocked'=>0,'ready'=>0];
-            elseif (($state['cursor']??null)===null) $state=['cursor'=>JourneyBatchProcessor::start(journeyBatchBounds($db,$stations,$from)),'cycle'=>(int)$state['cycle']+1,'blocked'=>0,'ready'=>0];
+            if ($state===null) $state=['cursor'=>JourneyBatchProcessor::start(journeyBatchBounds($db,$stations,$from)),'cycle'=>1,'blocked'=>0,'ready'=>0,'waiting'=>0];
+            elseif (($state['cursor']??null)===null) $state=['cursor'=>JourneyBatchProcessor::start(journeyBatchBounds($db,$stations,$from)),'cycle'=>(int)$state['cycle']+1,'blocked'=>0,'ready'=>0,'waiting'=>0];
             // Checkpoint is local to this authorized scope. Validate every cursor row before SQL.
             $cursor=$state['cursor'];
             if (!is_array($cursor['bounds']??null)||!is_int($cursor['index']??null)||!is_int($cursor['worker']??null)||$cursor['worker']<0||($cursor['bounds']&&(!isset($cursor['bounds'][$cursor['index']])||!JourneyBatchProcessor::dateValid($cursor['date']??null)))) throw new RuntimeException('BATCH_STATE_INVALID');
             foreach ($cursor['bounds'] as $b) if (!in_array($b['station']??null,$stations,true)||!JourneyBatchProcessor::dateValid($b['from']??null)||!JourneyBatchProcessor::dateValid($b['to']??null)||$b['from']>$b['to']||($from!==null&&$b['from']<$from)) throw new RuntimeException('BATCH_STATE_INVALID');
             $page=JourneyBatchProcessor::page($cursor,fn($s,$d,$w,$n)=>journeyBatchWorkers($db,$s,$d,$w,$n));
         } finally { $db->rollback(); }
-        $coverageAuthorizationContext=['principal_type'=>'SERVICE','service_id'=>(string)$config['service_id'],'system_uid'=>posix_geteuid(),'stations'=>$stations,'preprod_verified'=>$isPreprod];
-        $results=JourneyBatchProcessor::process($page['items'],fn($scope)=>journeyBatchProcessScope($db,$scope,$execute,$coverageAuthorizationContext,$latenessFrom));
+        $coverageAuthorizationContext=['principal_type'=>'SERVICE','service_id'=>(string)$config['service_id'],'system_uid'=>posix_geteuid(),'stations'=>$stations,'preprod_verified'=>$isPreprod,'production_verified'=>$isProduction,'production_expected_identity'=>$productionExpectedIdentity];
+        $results=JourneyBatchProcessor::process($page['items'],fn($scope)=>journeyBatchProcessScope($db,$scope,$execute,$coverageAuthorizationContext,$latenessFrom,$remoteSource));
         $blocked=count(array_filter($results,static fn($r)=>in_array($r['status'],['BLOCKED','RETRY_NEXT_CYCLE'],true)));
         $retry=count(array_filter($results,static fn($r)=>$r['status']==='RETRY_NEXT_CYCLE'));
+        $waiting=count(array_filter($results,static fn($r)=>$r['status']==='WAITING_WINDOW'));
         $state['cursor']=$page['next']; $state['blocked']=(int)$state['blocked']+$blocked;
         $state['ready']=(int)($state['ready']??0)+count(array_filter($results,static fn($r)=>$r['status']==='READY'));
+        $state['waiting']=(int)($state['waiting']??0)+$waiting;
         // Save only after the page was attempted. Crash before save replays the page;
         // failed identities are revisited on the next recurring full reconciliation.
         if ($checkpoint!==null) $checkpoint->save($state);
-        echo json_encode(['mode'=>$execute?'batch-execute':'batch-dry-run','service_id'=>$config['service_id'],'operation'=>$execute?'EXECUTION':'READ_ONLY','database_writes_enabled'=>$execute,'cycle'=>$state['cycle'],'scan_cycle_complete'=>$page['next']===null,'complete'=>$page['next']===null&&$state['blocked']===0&&$state['ready']===0,'processed'=>count($results),'blocked_in_cycle'=>$state['blocked'],'ready_in_cycle'=>$state['ready'],'retry_next_cycle'=>$retry,'local_checkpoint_saved'=>$checkpoint!==null,'next_cursor'=>$page['next']===null?null:array_intersect_key($page['next'],array_flip(['date','index','worker'])),'limitations'=>['PERIODIC_RECONCILIATION_NOT_IMMEDIATE_CHANGE_FEED','V1_0_AND_NON_SCHEDULED_AUTOMATIC_WRITES_NOT_VERIFIED'],'results'=>$results],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
-        return $retry>0 || ($execute&&$blocked>0) ? 2 : 0;
+        echo json_encode(['mode'=>$remoteSource?($execute?'remote-source-batch-execute':'remote-source-batch-dry-run'):($execute?'batch-execute':'batch-dry-run'),'service_id'=>$config['service_id'],'operation'=>$execute?'EXECUTION':'READ_ONLY','database_writes_enabled'=>$execute,'cycle'=>$state['cycle'],'scan_cycle_complete'=>$page['next']===null,'complete'=>$page['next']===null&&$state['blocked']===0&&$state['ready']===0&&$state['waiting']===0,'processed'=>count($results),'blocked_in_cycle'=>$state['blocked'],'ready_in_cycle'=>$state['ready'],'waiting_for_window_in_cycle'=>$state['waiting'],'retry_next_cycle'=>$retry,'local_checkpoint_saved'=>$checkpoint!==null,'next_cursor'=>$page['next']===null?null:array_intersect_key($page['next'],array_flip(['date','index','worker'])),'limitations'=>['PERIODIC_RECONCILIATION_NOT_IMMEDIATE_CHANGE_FEED','V1_0_AND_NON_SCHEDULED_AUTOMATIC_WRITES_NOT_VERIFIED'],'results'=>$results],JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR).PHP_EOL;
+        return JourneyBatchProcessor::exitCode($results,$execute,(int)$state['blocked']);
     } finally { if ($checkpoint!==null) $checkpoint->close(); }
 }
 
-function journeyBatchMain(array $opts,int $argc): int {
-    if ($argc!==3 || count($opts)!==2 || !isset($opts['config']) || (isset($opts['batch-dry-run'])===isset($opts['batch-execute'])) || !function_exists('posix_geteuid')) throw new RuntimeException('INVALID_BATCH_OPTIONS');
+function journeyBatchMain(array $opts,int $argc,bool $remoteSource = false): int {
+    if ($argc!==($remoteSource?4:3) || count($opts)!==($remoteSource?3:2) || !isset($opts['config']) || (isset($opts['batch-dry-run'])===isset($opts['batch-execute'])) || !function_exists('posix_geteuid')) throw new RuntimeException('INVALID_BATCH_OPTIONS');
     $execute=isset($opts['batch-execute']);
     $path=$opts['config']; $real=is_string($path)&&str_starts_with($path,'/')&&!is_link($path)?realpath($path):false;
     $repo=realpath(dirname(__DIR__)); $stat=$real?stat($real):false;
@@ -479,31 +514,48 @@ function journeyBatchMain(array $opts,int $argc): int {
     $stations=array_values(array_unique($stations)); sort($stations,SORT_NUMERIC);
     $from=$config['batch_from_local_date']??null;
     if ($from!==null&&!JourneyBatchProcessor::dateValid($from)) throw new RuntimeException('INVALID_BATCH_START_DATE');
+    $environment=(string)($config['environment']??'development');
+    $isPreprod=$environment==='preprod';
+    $isProduction=$environment==='production';
+    $deploymentProfile=$isPreprod||$isProduction;
     // No deployment or write authorization implied by presence of the command.
-    if ($execute && (($config['execution_enabled']??false)!==true || ($config['batch_execution_enabled']??false)!==true || $from===null || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED')!=='1' || getenv('CHECADOR_J1_V11_PERSISTENCE_ENABLED')!=='1' || getenv('CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED')!=='1')) throw new RuntimeException('BATCH_EXECUTION_DISABLED');
-    // Retain the existing local database boundary. The sole additional target
-    // is the already-authorized, explicitly attested disposable E2E profile.
-    $isPreprod=($config['environment']??'development')==='preprod';
+    if ($execute && $remoteSource && (($config['execution_enabled']??false)!==true || ($config['batch_execution_enabled']??false)!==true
+        || ($config['remote_source_execution_enabled']??false)!==true || ($config['remote_source_batch_execution_enabled']??false)!==true
+        || $from===null || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED')!=='1' || getenv('CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED')!=='1'
+        || getenv('CHECADOR_REMOTE_SOURCE_BATCH_EXECUTION_ENABLED')!=='1' || getenv('CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED')!=='1'
+        || getenv('CHECADOR_J1_V12_PERSISTENCE_ENABLED')!=='1' || getenv('CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED')!=='1')) throw new RuntimeException('REMOTE_SOURCE_BATCH_EXECUTION_DISABLED');
+    if ($execute && !$remoteSource && (($config['execution_enabled']??false)!==true || ($config['batch_execution_enabled']??false)!==true || $from===null || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED')!=='1' || getenv('CHECADOR_J1_V11_PERSISTENCE_ENABLED')!=='1' || getenv('CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED')!=='1')) throw new RuntimeException('BATCH_EXECUTION_DISABLED');
+    if($execute&&$isPreprod&&getenv('CHECADOR_JOURNEY_BATCH_PREPROD_EXECUTION_ENABLED')!=='1')throw new RuntimeException('PREPROD_BATCH_EXECUTION_DISABLED');
+    if($execute&&$isProduction&&getenv('CHECADOR_JOURNEY_BATCH_PRODUCTION_EXECUTION_ENABLED')!=='1')throw new RuntimeException('PRODUCTION_BATCH_EXECUTION_DISABLED');
+    if($execute&&$remoteSource&&$isPreprod&&getenv('CHECADOR_REMOTE_SOURCE_BATCH_PREPROD_ENABLED')!=='1')throw new RuntimeException('PREPROD_REMOTE_SOURCE_BATCH_DISABLED');
+    if($execute&&$remoteSource&&$isProduction&&getenv('CHECADOR_REMOTE_SOURCE_BATCH_PRODUCTION_ENABLED')!=='1')throw new RuntimeException('PRODUCTION_REMOTE_SOURCE_BATCH_DISABLED');
+    // Deployment targets are accepted only through their root-authorized,
+    // socket-only profile; local remains pinned to bd_admongas or isolated E2E.
     $e2eRequested=journeyBatchE2eProfileRequested();
-    if (!$isPreprod && (!in_array(getenv('DB_HOST'),['localhost','127.0.0.1','::1'],true)
+    if ($remoteSource && !$deploymentProfile && ($environment!=='development' || (!$e2eRequested && getenv('APP_ENV')!=='local'))) throw new RuntimeException('REMOTE_SOURCE_LOCAL_ONLY');
+    if (!$deploymentProfile && (!in_array(getenv('DB_HOST'),['localhost','127.0.0.1','::1'],true)
         || (getenv('DB_NAME')!=='bd_admongas'&&!$e2eRequested))) throw new RuntimeException('DATABASE_SCOPE_DENIED');
     journeyBatchRestoreEmptyE2ePassword();
     require_once __DIR__.'/../modelo/BD.php';
     require_once __DIR__.'/../modelo/v2/shift/ScheduleResolutionService.php';
     require_once __DIR__.'/../modelo/v2/shift/WorkplaceTimezoneAuthorityService.php';
+    $productionExpectedIdentity=null;
     if ($isPreprod) {
         [$db,$hostIdentity,$identity]=JourneyEnvironmentProfile::connectPreprod($config,$execute?'batch_write':'dry_run');
-        $key=JourneyEnvironmentProfile::proposedPreprodCheckpointKey(['environment'=>'preprod','server_identity'=>$hostIdentity,'database'=>$identity['db'],'service_id'=>$config['service_id'],'sql_account'=>$identity['account'],'scope'=>json_encode(['stations'=>$stations,'from'=>$from,'mode'=>$execute?'execute':'dry-run'],JSON_THROW_ON_ERROR)]);
+        $key=JourneyEnvironmentProfile::proposedPreprodCheckpointKey(['environment'=>'preprod','server_identity'=>$hostIdentity,'database'=>$identity['db'],'service_id'=>$config['service_id'],'sql_account'=>$identity['account'],'scope'=>json_encode(['stations'=>$stations,'from'=>$from,'mode'=>$execute?'execute':'dry-run','remote_source'=>$remoteSource],JSON_THROW_ON_ERROR)]);
+    } elseif($isProduction) {
+        [$db,$hostIdentity,$identity,$productionExpectedIdentity]=JourneyEnvironmentProfile::connectProduction($config,$execute?'batch_write':'dry_run');
+        $key=hash('sha256',json_encode(['version'=>2,'environment'=>'production','server_identity'=>$hostIdentity,'database'=>$identity['db'],'service'=>$config['service_id'],'sql_account'=>$identity['account'],'stations'=>$stations,'from'=>$from,'mode'=>$execute?'execute':'dry-run','remote_source'=>$remoteSource],JSON_THROW_ON_ERROR));
     } else {
         $db=(new BD())->conectarBD();
         $identity=$db->query('SELECT DATABASE() AS db')->fetch_assoc();
         if (($identity['db']??null)!=='bd_admongas'&&!journeyBatchE2eDatabaseAttested($db)) throw new RuntimeException('DATABASE_SCOPE_DENIED');
-        $key=hash('sha256',json_encode(['version'=>1,'config'=>$real,'service'=>$config['service_id'],'stations'=>$stations,'from'=>$from,'database'=>$identity['db'],'mode'=>$execute?'execute':'dry-run'],JSON_THROW_ON_ERROR));
+        $key=hash('sha256',json_encode(['version'=>1,'config'=>$real,'service'=>$config['service_id'],'stations'=>$stations,'from'=>$from,'database'=>$identity['db'],'mode'=>$execute?'execute':'dry-run','remote_source'=>$remoteSource],JSON_THROW_ON_ERROR));
     }
     JourneyEnvironmentProfile::requireUtcSession($db);
     // Dry-run must not create or update local checkpoint/lock files. It is a
     // read-only snapshot and returns its next cursor for explicit inspection.
-    $checkpoint=$execute?new JourneyBatchCheckpoint(dirname($real),$key):null;
-    try { return journeyBatchRunCycle($db,$config,$stations,$from,$execute,$isPreprod,$checkpoint); }
+    $checkpoint=$execute?new JourneyBatchCheckpoint(journeyBatchCheckpointDirectory($config,$real),$key):null;
+    try { return journeyBatchRunCycle($db,$config,$stations,$from,$execute,$isPreprod,$checkpoint,$remoteSource,$isProduction,$productionExpectedIdentity); }
     finally { $db->close(); }
 }

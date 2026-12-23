@@ -28,6 +28,9 @@ check(JourneyBatchProcessor::decision($preview('BLOCKED',false))['status']==='BL
 check(JourneyBatchProcessor::decision(['reason'=>'INPUT_CHANGES_NOT_VERIFIED'])['status']==='BLOCKED','legacy remains fail-closed');
 $scopes=array_slice($all,0,3); $processed=JourneyBatchProcessor::process($scopes,static function($s){if($s['worker']===2)throw new RuntimeException('FAILURE');return ['status'=>'UP_TO_DATE'];});
 check(array_column($processed,'status')===['UP_TO_DATE','RETRY_NEXT_CYCLE','UP_TO_DATE'],'failed item does not stop following items');
+$remoteError=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-04']],static function(){throw new RuntimeException('REMOTE_SOURCE_EXECUTION_PAIR');})[0];
+check(($remoteError['reason']??null)==='REMOTE_SOURCE_EXECUTION_PAIR'
+    &&($remoteError['status']??null)==='RETRY_NEXT_CYCLE','source-aware execution failures retain a safe domain code for the next cycle');
 $preflight = new JourneyBatchPreflightBlocked(['reason'=>'J1_WINDOW_NOT_CLOSED','blockers'=>['J1_WINDOW_NOT_CLOSED']]);
 $wrapped = new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT', 0, $preflight);
 $diagnostic = JourneyBatchProcessor::failureDiagnostic($wrapped,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
@@ -41,6 +44,31 @@ $blockedResult=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date
 });
 $blockedDiagnostic=$blockedResult[0]['diagnostic']??[];
 check(($blockedResult[0]['status']??null)==='RETRY_NEXT_CYCLE' && ($blockedDiagnostic['domain_code']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['reason']??null)==='BLOCKED' && ($blockedDiagnostic['preflight']['blockers']??null)===$blockers,'blocked preflight retains reason and all specific blockers through batch exception');
+$futurePreview=['plan'=>['eligible_for_writer'=>false,'reason'=>'BLOCKED','blockers'=>['J1_WINDOW_NOT_OPEN']]];
+$futureWait=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-24']],static function()use($futurePreview){
+    try{return JourneyBatchProcessor::requireExecutablePreview($futurePreview);}
+    catch(JourneyBatchWindowNotOpen $e){throw new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,$e);}
+})[0];
+check(($futureWait['status']??null)==='WAITING_WINDOW'&&($futureWait['reason']??null)==='J1_WINDOW_NOT_OPEN'
+    &&($futureWait['preflight']['blockers']??null)===['J1_WINDOW_NOT_OPEN'],'only the exact unopened-window blocker is normal deferred work');
+check(JourneyBatchProcessor::exitCode([$futureWait],true)===0,'normal future-window wait does not return the batch error exit code');
+check(JourneyBatchProcessor::exitCode([['status'=>'EXECUTED']],true,1)===2,'earlier execution blocker in the same checkpointed cycle still returns the batch error exit code');
+$mixedFuturePreview=['plan'=>['eligible_for_writer'=>false,'reason'=>'BLOCKED','blockers'=>['J1_WINDOW_NOT_OPEN','J1_RAW_INTEGRITY_UNVERIFIABLE']]];
+$mixedFuture=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-24']],static function()use($mixedFuturePreview){return JourneyBatchProcessor::requireExecutablePreview($mixedFuturePreview);})[0];
+check(($mixedFuture['status']??null)==='RETRY_NEXT_CYCLE'&&($mixedFuture['diagnostic']['preflight']['blockers']??null)===['J1_WINDOW_NOT_OPEN','J1_RAW_INTEGRITY_UNVERIFIABLE'],'window plus another blocker retains failure classification');
+check(JourneyBatchProcessor::exitCode([$mixedFuture],true)===2,'mixed window and integrity blocker preserves error exit code');
+$windowOpen=false;
+$windowReconcile=static function()use(&$windowOpen,$futurePreview){
+    if(!$windowOpen)return JourneyBatchProcessor::requireExecutablePreview($futurePreview);
+    return ['status'=>'EXECUTED'];
+};
+$firstWindowCycle=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-24']],$windowReconcile)[0];
+$windowOpen=true;
+$secondWindowCycle=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-24']],$windowReconcile)[0];
+check(($firstWindowCycle['status']??null)==='WAITING_WINDOW'&&($secondWindowCycle['status']??null)==='EXECUTED','same scheduled identity is reevaluated after its window opens');
+$technicalFailure=JourneyBatchProcessor::process([['worker'=>565,'station'=>1,'date'=>'2026-12-24']],static function(){throw new RuntimeException('BATCH_SNAPSHOT_UNAVAILABLE');})[0];
+check(($technicalFailure['status']??null)==='RETRY_NEXT_CYCLE'&&($technicalFailure['reason']??null)==='BATCH_SNAPSHOT_UNAVAILABLE','technical failures remain retries and still imply error exit');
+check(JourneyBatchProcessor::exitCode([$technicalFailure],true)===2&&JourneyBatchProcessor::exitCode([$futureWait,['status'=>'EXECUTED']],true)===0,'technical error remains nonzero while future plus valid work exits successfully');
 $m11Failure=new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('INCIDENCE_AUTHORIZATION_RULES_INVALID'));
 $m11Diagnostic=JourneyBatchProcessor::failureDiagnostic($m11Failure,['worker'=>565,'station'=>1,'date'=>'2026-12-04']);
 check($m11Diagnostic['stage']==='automatic_lateness'&&$m11Diagnostic['domain_code']==='INCIDENCE_AUTHORIZATION_RULES_INVALID'
@@ -69,6 +97,20 @@ check(($adminRetry['status']??null)==='RETRY_NEXT_CYCLE'
     &&($adminRetry['diagnostic']['failure_class']??null)==='ADMINISTRATIVE_REVIEW_REQUIRED'
     &&($adminRetry['diagnostic']['stage']??null)==='automatic_lateness',
     'diagnostic classification does not alter batch retry status or stage');
+$provenanceFailure=new RuntimeException('JOURNEY_EXECUTION_AUTOMATIC_LATENESS',0,new RuntimeException('INCIDENCE_POLICY_PROVENANCE_INVALID'));
+$provenanceBatch=JourneyBatchProcessor::process(
+    [['worker'=>565,'station'=>1,'date'=>'2026-12-04'],['worker'=>566,'station'=>1,'date'=>'2026-12-04']],
+    static function(array $scope) use ($provenanceFailure):array {
+        if ($scope['worker']===565) throw $provenanceFailure;
+        return ['status'=>'EXECUTED'];
+    }
+);
+check(($provenanceBatch[0]['status']??null)==='RETRY_NEXT_CYCLE'
+    &&($provenanceBatch[0]['diagnostic']['domain_code']??null)==='INCIDENCE_POLICY_PROVENANCE_INVALID'
+    &&($provenanceBatch[0]['diagnostic']['failure_class']??null)==='ADMINISTRATIVE_REVIEW_REQUIRED'
+    &&($provenanceBatch[0]['diagnostic']['stage']??null)==='automatic_lateness'
+    &&($provenanceBatch[1]['status']??null)==='EXECUTED',
+    'invalid historical incidence is isolated to its scope and the next scope executes');
 $sensitive=new JourneyBatchPreflightBlocked(['reason'=>'password=secret','blockers'=>['J1_ACTIVE_REVISION_COMPETITION','SECRET_VALUE','password=secret']]);
 $sanitized=json_encode(JourneyBatchProcessor::failureDiagnostic(new RuntimeException('JOURNEY_EXECUTION_BATCH_PREFLIGHT',0,$sensitive),[]));
 check(!str_contains($sanitized,'password=secret') && !str_contains($sanitized,'SECRET_VALUE') && str_contains($sanitized,'UNKNOWN_PLAN_REASON') && str_contains($sanitized,'J1_ACTIVE_REVISION_COMPETITION'),'unrecognized preflight data remains sanitized');

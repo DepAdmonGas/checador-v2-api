@@ -1,0 +1,13 @@
+# Reparación independiente de M06 en preproducción
+
+**Estado de esta revisión** · El adjunto `PLESK_API02.txt` incluye los tres nombres/eventos, los cuerpos defectuosos y valores `firma`, y confirma que la PK de `op_rh_v2_m06_responsibility_rules` es `id`. Aún no permite construir `M06_PREPROD_EVIDENCE.json`: faltan por trigger `DEFINER`, `SQL_MODE`, `CHARACTER_SET_CLIENT`, `COLLATION_CONNECTION`, `DATABASE_COLLATION`, `ACTION_ORDER` y `SHOW CREATE TRIGGER` completo. Tampoco define el algoritmo o serialización cubiertos por el campo `firma`, así que no se puede equiparar con el digest compuesto que verifica `m06_preprod_repair.py`. La consulta mínima de sólo lectura está en `M06_PREFLIGHT_READ_ONLY.sql`. Esto no bloquea el instalador limpio: la migración BASE 37 contiene cuerpos M06 corregidos y la prueba aislada los verifica.
+
+`M06_PREFLIGHT_READ_ONLY.sql` devuelve la identidad, la PK y las tres definiciones. `m06_preprod_repair.py` verifica destino por socket, versión, hostname, server_id, cuenta efectiva y base exacta. Verifica los tres cuerpos, firmas, objetos, eventos y orden. Antes de la primera sustitución captura la definición y el contexto originales con permisos 0600 en un archivo nuevo. El cambio sustituye `r.id_rule` por `r.id` una vez en cada cuerpo. Quedan intactos `OLD.id_rule` y `NEW.id_rule`.
+
+Cada reemplazo usa el mismo DEFINER, SQL_MODE, charset de cliente y collation de conexión. La collation de la base debe coincidir. La sesión que aplica la corrección debe contar con los permisos de administración de triggers y de conservación del DEFINER. El programa verifica cada resultado contra la firma corregida y vuelve a cotejar los tres objetos al terminar.
+
+## Recuperación de una sustitución incompleta
+
+MariaDB confirma el DDL en cada sentencia. Si la sesión falla, mantener suspendidos los escritores y conservar la captura. Volver a ejecutar el SQL de solo lectura en el servidor identificado y comparar cada trigger con la versión original firmada y la esperada tras cambiar el alias. Registrar por trigger si queda original, corregido, ausente o divergente. Para corregir la parte pendiente, preparar un DDL limitado a los originales o ausentes mediante la captura y el cuerpo ya validado, preservando el contexto. Ante divergencia solicitar evaluación de la definición encontrada. Si corresponde revertir el intento, restaurar únicamente los triggers alterados o ausentes desde la captura, con el contexto original. Ambas rutas requieren revisión separada y postflight de los tres objetos. El comando ordinario rechaza estados parciales y una segunda ejecución.
+
+El instalador limpio nunca carga este artefacto. La definición portable de la migración 37 ya incorpora los tres cuerpos corregidos.

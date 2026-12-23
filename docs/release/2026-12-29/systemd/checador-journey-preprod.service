@@ -1,0 +1,20 @@
+[Unit]
+Description=Checador V2 preproduction source-aware journey batch
+After=mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=oneshot
+User=checador-journey-preprod
+Group=checador-journey-preprod
+WorkingDirectory=/var/www/vhosts/EXAMPLE/portal-api-v.1.0.1
+EnvironmentFile=/etc/checador/journey-preprod.env
+ExecStart=/usr/bin/php /var/www/vhosts/EXAMPLE/portal-api-v.1.0.1/scripts/journey_processor.php --remote-source --batch-execute --config=/etc/checador/journey-preprod.json
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/checador/journey-preprod
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=10min

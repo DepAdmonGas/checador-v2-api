@@ -8,6 +8,10 @@
   "database": "bd_admongas_v2_preprod",
   "sql_account": "checador_motor_preprod@localhost",
   "socket": "/run/mysqld/mysqld.sock",
+  "batch_from_local_date": null,
+  "checkpoint_directory": "/var/lib/checador/journey-preprod",
   "execution_enabled": false,
-  "batch_execution_enabled": false
+  "batch_execution_enabled": false,
+  "remote_source_execution_enabled": false,
+  "remote_source_batch_execution_enabled": false
 }

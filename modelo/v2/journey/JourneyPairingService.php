@@ -17,6 +17,8 @@ require_once __DIR__ . '/JourneyMariaDbLock.php';
 
 class JourneyPairingService
 {
+    private const BREAK_BOUNDARY_ALGORITHM = 'v2.5-p1-v12';
+
     /** Explicit version selection; absent historical parameters are V1.0. */
     public static function selectV11Policy(?array $row): ?array
     {
@@ -104,6 +106,170 @@ class JourneyPairingService
         $unassigned = [];
         foreach ($punches as $p) if (!isset($used[(int)$p['id']])) $unassigned[] = ['punch_id'=>(int)$p['id'], 'role'=>'UNMATCHED'];
         return ['segments'=>$slots, 'unassigned'=>$unassigned];
+    }
+
+    /** V1.2 reuses the V1.1 WORK classifier and derives BREAK boundaries from
+     * the neighboring WORK exit and entry. BREAK never consumes another RAW
+     * association; its segment row only retains the same two boundary IDs. */
+    public static function classifyV12(array $segments, array $punches, array $policy, bool $closed, array $conflictingIds = [], array $lateExitUpperByOrdinal = []): array
+    {
+        $parseTime = static function ($value): int {
+            if (!is_string($value)) throw new InvalidArgumentException('INVALID_J1_TIMESTAMP');
+            $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, new DateTimeZone('UTC'));
+            if (!$dt || $dt->format('Y-m-d H:i:s') !== $value) throw new InvalidArgumentException('INVALID_J1_TIMESTAMP');
+            return $dt->getTimestamp();
+        };
+
+        $ordered = [];
+        foreach ($segments as $index => $segment) {
+            if (!is_array($segment)) throw new InvalidArgumentException('INVALID_J1_SEGMENT');
+            $ordinal = (int)($segment['ordinal'] ?? ($index + 1));
+            $type = strtoupper((string)($segment['tipo_segmento'] ?? $segment['tipo'] ?? 'WORK'));
+            if ($ordinal < 1 || !in_array($type, ['WORK', 'BREAK'], true)) throw new InvalidArgumentException('INVALID_J1_SEGMENT');
+            $start = $parseTime($segment['scheduled_start_utc'] ?? null);
+            $end = $parseTime($segment['scheduled_end_utc'] ?? null);
+            if ($start >= $end) throw new InvalidArgumentException('INVALID_J1_SEGMENT');
+            $segment['ordinal'] = $ordinal;
+            $segment['tipo_segmento'] = $type;
+            $ordered[] = ['segment'=>$segment, 'start'=>$start, 'end'=>$end];
+        }
+        usort($ordered, static fn(array $a, array $b): int => $a['segment']['ordinal'] <=> $b['segment']['ordinal']);
+        $seenOrdinals = [];
+        $lastEnd = null;
+        foreach ($ordered as $index => $item) {
+            $ordinal = (int)$item['segment']['ordinal'];
+            if (isset($seenOrdinals[$ordinal]) || ($lastEnd !== null && $item['start'] < $lastEnd)) throw new InvalidArgumentException('INVALID_J1_SEGMENT_ORDER');
+            $seenOrdinals[$ordinal] = true;
+            if ($item['segment']['tipo_segmento'] === 'BREAK') {
+                $previous = $ordered[$index - 1]['segment']['tipo_segmento'] ?? null;
+                $next = $ordered[$index + 1]['segment']['tipo_segmento'] ?? null;
+                if ($previous !== 'WORK' || $next !== 'WORK') throw new InvalidArgumentException('INVALID_V12_BREAK_STRUCTURE');
+            }
+            $lastEnd = $item['end'];
+        }
+
+        $workSegments = [];
+        foreach ($ordered as $item) if ($item['segment']['tipo_segmento'] === 'WORK') $workSegments[] = $item['segment'];
+        if (!$workSegments) throw new InvalidArgumentException('V12_WORK_SEGMENT_REQUIRED');
+
+        $rawIds = [];
+        foreach ($punches as $punch) {
+            if (!isset($punch['id']) || (int)$punch['id'] < 1) throw new InvalidArgumentException('INVALID_J1_PUNCH');
+            $id = (int)$punch['id'];
+            if (isset($rawIds[$id])) throw new InvalidArgumentException('DUPLICATE_J1_PUNCH_ID');
+            $rawIds[$id] = true;
+            $parseTime($punch['ocurrido_at_utc'] ?? null);
+        }
+
+        $workResult = self::classifyV11($workSegments, $punches, $policy, $closed, $conflictingIds, $lateExitUpperByOrdinal);
+        $workBeforeBreak = [];
+        $workAfterBreak = [];
+        foreach ($ordered as $index => $item) {
+            if ($item['segment']['tipo_segmento'] !== 'BREAK') continue;
+            $beforeOrdinal = (int)$ordered[$index - 1]['segment']['ordinal'];
+            $afterOrdinal = (int)$ordered[$index + 1]['segment']['ordinal'];
+            $workBeforeBreak[$beforeOrdinal] = true;
+            $workAfterBreak[$afterOrdinal] = true;
+        }
+        $punchById = [];
+        foreach ($punches as $punch) $punchById[(int)$punch['id']] = $punch;
+        $workScheduleByOrdinal = [];
+        foreach ($workSegments as $segment) $workScheduleByOrdinal[(int)$segment['ordinal']] = $segment;
+        foreach ($workResult['segments'] as &$result) {
+            $ordinal = (int)$result['ordinal'];
+            $entryId = isset($result['entry_punch_id']) ? (int)$result['entry_punch_id'] : null;
+            if ($result['status'] !== 'PARTIAL_MISSING_OUT' || $entryId === null || isset($result['exit_punch_id'])) continue;
+            $scheduledEnd = $parseTime($workScheduleByOrdinal[$ordinal]['scheduled_end_utc']);
+            $eventTime = $parseTime((string)($punchById[$entryId]['ocurrido_at_utc'] ?? ''));
+            if ($eventTime !== $scheduledEnd) continue;
+
+            if (isset($workBeforeBreak[$ordinal])) {
+                // At the exact start of a scheduled BREAK, a lone mark is its
+                // observed start / prior WORK exit, not a fabricated WORK IN.
+                $result['entry_punch_id'] = null;
+                $result['exit_punch_id'] = $entryId;
+                $result['status'] = 'PARTIAL_MISSING_IN';
+                foreach ($result['associated_punches'] as &$association) {
+                    if ((int)$association['punch_id'] === $entryId) $association['role'] = 'EXIT';
+                }
+                unset($association);
+            } elseif (isset($workAfterBreak[$ordinal])) {
+                // A lone mark at the final WORK end cannot safely stand in for
+                // a missing return-from-break event.
+                $result['entry_punch_id'] = null;
+                $result['exit_punch_id'] = null;
+                $result['status'] = 'AMBIGUOUS_PAIRING';
+                foreach ($result['associated_punches'] as &$association) {
+                    if ((int)$association['punch_id'] === $entryId) $association['role'] = 'AMBIGUOUS';
+                }
+                unset($association);
+            }
+        }
+        unset($result);
+        $byOrdinal = [];
+        $canonicalAssociationCount = [];
+        foreach ($workResult['segments'] as $result) {
+            $byOrdinal[(int)$result['ordinal']] = $result;
+            foreach ($result['associated_punches'] as $association) {
+                $id = (int)$association['punch_id'];
+                $canonicalAssociationCount[$id] = ($canonicalAssociationCount[$id] ?? 0) + 1;
+            }
+        }
+        foreach ($canonicalAssociationCount as $count) if ($count !== 1) throw new RuntimeException('V12_RAW_ASSOCIATED_MORE_THAN_ONCE');
+
+        $segmentResults = [];
+        foreach ($ordered as $index => $item) {
+            $segment = $item['segment'];
+            $ordinal = (int)$segment['ordinal'];
+            if ($segment['tipo_segmento'] === 'WORK') {
+                $segmentResults[] = $byOrdinal[$ordinal];
+                continue;
+            }
+
+            $previous = $ordered[$index - 1]['segment'];
+            $next = $ordered[$index + 1]['segment'];
+            $previousResult = $byOrdinal[(int)$previous['ordinal']];
+            $nextResult = $byOrdinal[(int)$next['ordinal']];
+            $breakStartId = isset($previousResult['exit_punch_id']) ? (int)$previousResult['exit_punch_id'] : null;
+            $breakEndId = isset($nextResult['entry_punch_id']) ? (int)$nextResult['entry_punch_id'] : null;
+
+            if ($breakStartId !== null && $breakEndId !== null) {
+                $startUtc = (string)($punchById[$breakStartId]['ocurrido_at_utc'] ?? '');
+                $endUtc = (string)($punchById[$breakEndId]['ocurrido_at_utc'] ?? '');
+                $status = $breakStartId !== $breakEndId && $parseTime($startUtc) < $parseTime($endUtc) ? 'EXACT_PAIR' : 'AMBIGUOUS_PAIRING';
+            } elseif ($breakStartId !== null) {
+                $status = 'PARTIAL_MISSING_OUT';
+            } elseif ($breakEndId !== null) {
+                $status = 'PARTIAL_MISSING_IN';
+            } else {
+                $status = 'UNMATCHED_NO_PUNCHES';
+            }
+            $segmentResults[] = [
+                'ordinal' => $ordinal,
+                'entry_punch_id' => $breakStartId,
+                'exit_punch_id' => $breakEndId,
+                'status' => $status,
+                // The linked WORK slots own these RAW events. BREAK stores only
+                // boundary references, so the revision-level unique association
+                // constraint remains true and no event is counted twice.
+                'associated_punches' => []
+            ];
+        }
+
+        $statuses = array_column($segmentResults, 'status');
+        if (in_array('AMBIGUOUS_PAIRING', $statuses, true)) $overall = 'AMBIGUOUS_PAIRING';
+        elseif (in_array('WORKPLACE_MISMATCH', $statuses, true)) $overall = 'WORKPLACE_MISMATCH';
+        elseif (count(array_filter($statuses, static fn(string $status): bool => $status !== 'EXACT_PAIR')) === 0) $overall = 'EXACT_PAIR';
+        elseif (count(array_filter($statuses, static fn(string $status): bool => $status !== 'UNMATCHED_NO_PUNCHES')) === 0) $overall = 'UNMATCHED_NO_PUNCHES';
+        elseif (in_array('PARTIAL_MISSING_OUT', $statuses, true)) $overall = 'PARTIAL_MISSING_OUT';
+        elseif (in_array('PARTIAL_MISSING_IN', $statuses, true)) $overall = 'PARTIAL_MISSING_IN';
+        else $overall = 'UNMATCHED_NO_PUNCHES';
+
+        return [
+            'segment_results' => $segmentResults,
+            'unassigned_punches' => $workResult['unassigned'],
+            'overall_status' => $overall
+        ];
     }
 
     /** Group chronologically ordered physical events from each group's first timestamp. */
@@ -203,7 +369,7 @@ class JourneyPairingService
      * @param int $scheduledShiftId
      * @return array Pairing execution result structure
      */
-    public function pairScheduledShift(int $scheduledShiftId, bool $requireV11 = false, ?array $coverageAuthorizationContext = null): array
+    public function pairScheduledShift(int $scheduledShiftId, bool $requireV11 = false, ?array $coverageAuthorizationContext = null, ?string $sourceCompletenessRef = null): array
     {
         // 1. Fetch ScheduledShift
         $stmt = $this->db->prepare(
@@ -224,8 +390,14 @@ class JourneyPairingService
         $workerId = (int)$shift['id_personal'];
         $stationId = (int)$shift['id_estacion'];
         (new JourneyMariaDbLock($this->db))->assertOwned($workerId, $stationId, (string)$shift['fecha_jornada_local']);
+        $explicitV12 = $this->algorithmVersion === self::BREAK_BOUNDARY_ALGORITHM;
+        if ($explicitV12 && !self::v12PersistenceEnabled()) throw new RuntimeException('J1_V12_PERSISTENCE_DISABLED');
+        if ($explicitV12 && ($shift['tipo_jornada'] ?? null) === 'SCHEDULED') {
+            return $this->pairV12ScheduledShift($shift, $coverageAuthorizationContext, $sourceCompletenessRef);
+        }
+        if ($sourceCompletenessRef !== null) throw new RuntimeException('J1_SOURCE_COMPLETENESS_REQUIRES_V12');
         require_once __DIR__ . '/JourneyV11OperationalContext.php';
-        if ((new JourneyV11OperationalContext($this->db))->policy($stationId, (string)$shift['fecha_jornada_local']) !== null) {
+        if (!$explicitV12 && (new JourneyV11OperationalContext($this->db))->policy($stationId, (string)$shift['fecha_jornada_local']) !== null) {
             return $this->pairV11ScheduledShift($shift, $coverageAuthorizationContext);
         }
         if ($requireV11) throw new RuntimeException('J1_BATCH_LEGACY_NOT_VERIFIED');
@@ -335,6 +507,136 @@ class JourneyPairingService
             && getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED') === '1';
     }
 
+    /** V1.2 has an additional default-off gate. Existing HTTP and batch callers
+     * do not select this version; a caller must opt in explicitly. */
+    public static function v12PersistenceEnabled(): bool
+    {
+        return PHP_SAPI === 'cli'
+            && getenv('CHECADOR_J1_V12_PERSISTENCE_ENABLED') === '1'
+            && getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED') === '1';
+    }
+
+    private function pairV12ScheduledShift(array $shift, ?array $coverageAuthorizationContext = null, ?string $sourceCompletenessRef = null): array
+    {
+        if (!self::v12PersistenceEnabled()) throw new RuntimeException('J1_V12_PERSISTENCE_DISABLED');
+        $worker = (int)$shift['id_personal'];
+        $station = (int)$shift['id_estacion'];
+        $date = (string)$shift['fecha_jornada_local'];
+        (new JourneyMariaDbLock($this->db))->assertOwned($worker, $station, $date);
+
+        require_once __DIR__ . '/JourneyV11OperationalContext.php';
+        $context = new JourneyV11OperationalContext($this->db, $coverageAuthorizationContext);
+        $policy = $context->policy($station, $date);
+        if ($policy === null) throw new RuntimeException('J1_V12_POLICY_UNAVAILABLE');
+        if (!$this->db->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            || !$this->db->begin_transaction(MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT)) {
+            throw new RuntimeException('J1_SNAPSHOT_UNAVAILABLE');
+        }
+        try {
+            $plan = $context->preparePairingEvaluation($worker, $station, $date);
+            $sourceEvidence = null;
+            $sourceVerified = false;
+            if ($sourceCompletenessRef !== null) {
+                require_once __DIR__ . '/RemoteSourceCompletenessService.php';
+                $sourceEvidence = RemoteSourceCompletenessService::loadEvidence($this->db, $sourceCompletenessRef, $worker, $station, $date);
+                if ($sourceEvidence === null
+                    || ($sourceEvidence['window_from_utc'] ?? null) !== ($plan['window_from_utc'] ?? null)
+                    || ($sourceEvidence['window_to_utc'] ?? null) !== ($plan['window_to_utc'] ?? null)) {
+                    throw new RuntimeException('J1_SOURCE_COMPLETENESS_EVIDENCE_UNAVAILABLE');
+                }
+                $sourceVerified = ($sourceEvidence['source_completeness_status'] ?? null) === 'VERIFIED'
+                    && ($sourceEvidence['time_window_attribution'] ?? null) === 'VERIFIED';
+            }
+            if (($plan['eligible_for_writer'] ?? false) !== true) {
+                $blockers = array_values(array_diff($plan['blockers'] ?? [], ['J1_CROSS_SEGMENT_ALTERNATIVES']));
+                $alternativeIds = array_values(array_unique(array_map('intval', $plan['cross_segment_alternative_ids'] ?? [])));
+                $breakBoundaryIds = [];
+                $scheduledSegments = json_decode((string)($shift['payload_segmentos_json'] ?? '[]'), true);
+                foreach (is_array($scheduledSegments) ? $scheduledSegments : [] as $segment) {
+                    if (strtoupper((string)($segment['tipo_segmento'] ?? $segment['tipo'] ?? 'WORK')) !== 'BREAK') continue;
+                    foreach (['scheduled_start_utc', 'scheduled_end_utc'] as $boundary) {
+                        $timestamp = $segment[$boundary] ?? null;
+                        if (!is_string($timestamp)) continue;
+                        foreach ($plan['raw_punches'] ?? [] as $punch) {
+                            if (($punch['ocurrido_at_utc'] ?? null) === $timestamp) $breakBoundaryIds[(int)$punch['id']] = true;
+                        }
+                    }
+                }
+                $onlySharedBreakBoundaries = $alternativeIds !== []
+                    && $blockers === []
+                    && count(array_diff($alternativeIds, array_map('intval', array_keys($breakBoundaryIds)))) === 0;
+                if (!$onlySharedBreakBoundaries) throw new RuntimeException('J1_V12_EVALUATION_BLOCKED');
+            }
+            if (($plan['algorithm_version'] ?? null) !== 'v2.5-p1-v11') throw new RuntimeException('J1_V12_BASE_PLAN_UNAVAILABLE');
+
+            $segments = json_decode((string)($shift['payload_segmentos_json'] ?? '[]'), true);
+            if (!is_array($segments) || !$segments) {
+                if (($shift['scheduled_start_utc'] ?? null) !== null && ($shift['scheduled_end_utc'] ?? null) !== null) {
+                    $segments = [[
+                        'ordinal' => 1,
+                        'tipo_segmento' => 'WORK',
+                        'scheduled_start_utc' => $shift['scheduled_start_utc'],
+                        'scheduled_end_utc' => $shift['scheduled_end_utc']
+                    ]];
+                } else {
+                    throw new RuntimeException('J1_V12_SEGMENTS_UNAVAILABLE');
+                }
+            }
+            $classification = self::classifyV12(
+                $segments,
+                $plan['raw_punches'],
+                $plan['policy'],
+                (bool)($plan['closed'] || (($plan['blockers'] ?? []) === ['J1_CROSS_SEGMENT_ALTERNATIVES'] && ($plan['level2_status'] ?? null) === 'VERIFIED')),
+                array_map('intval', $plan['possible_competition_ids'] ?? [])
+            );
+            $assignedBoundaryIds = [];
+            foreach ($classification['segment_results'] as $segmentResult) {
+                foreach (['entry_punch_id', 'exit_punch_id'] as $field) {
+                    if ($segmentResult[$field] !== null) $assignedBoundaryIds[(int)$segmentResult[$field]] = true;
+                }
+            }
+            foreach (array_map('intval', $plan['cross_segment_alternative_ids'] ?? []) as $alternativeId) {
+                if (!isset($assignedBoundaryIds[$alternativeId])) throw new RuntimeException('J1_V12_BOUNDARY_ALTERNATIVE_UNRESOLVED');
+            }
+            $overall = $classification['overall_status'];
+            $sourceGateFailed = $sourceEvidence !== null
+                ? !$sourceVerified
+                : ($plan['level2_status'] ?? null) !== 'VERIFIED';
+            if ($sourceGateFailed
+                && !in_array($overall, ['AMBIGUOUS_PAIRING', 'WORKPLACE_MISMATCH'], true)) {
+                $overall = 'PENDING_SYNC_COMPLETION';
+            }
+            $fingerprint = hash('sha256', json_encode([
+                'version' => self::BREAK_BOUNDARY_ALGORITHM,
+                'base_plan_fingerprint' => $plan['fingerprint'],
+                'source_completeness_ref' => $sourceCompletenessRef,
+                'source_completeness_status' => $sourceEvidence['source_completeness_status'] ?? null,
+                'segments' => $classification['segment_results'],
+                'unassigned' => $classification['unassigned_punches']
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+
+            $existing = $this->findExistingExecutionByFingerprint((int)$shift['id'], $fingerprint, true);
+            if ($existing !== null) {
+                if (($existing['algorithm_version'] ?? null) !== self::BREAK_BOUNDARY_ALGORITHM) throw new RuntimeException('J1_V12_FINGERPRINT_VERSION_CONFLICT');
+                if (!$this->db->commit()) throw new RuntimeException('J1_PERSISTENCE_FAILED');
+                return $existing;
+            }
+            return $this->persistScheduledResult(
+                $shift,
+                $classification,
+                $overall,
+                (string)$plan['level2_status'],
+                $fingerprint,
+                self::BREAK_BOUNDARY_ALGORITHM,
+                isset($plan['level2_row_id']) ? (int)$plan['level2_row_id'] : null,
+                $sourceEvidence
+            );
+        } catch (Throwable $ex) {
+            $this->db->rollback();
+            throw $ex;
+        }
+    }
+
     private function pairV11ScheduledShift(array $shift, ?array $coverageAuthorizationContext = null): array
     {
         if (!self::v11PersistenceEnabled()) throw new RuntimeException('J1_V11_PERSISTENCE_DISABLED');
@@ -358,7 +660,7 @@ class JourneyPairingService
     }
 
     /** Single existing writer for both algorithms. Caller owns transaction and worker lock. */
-    private function persistScheduledResult(array $shift, array $pairingResults, string $overallStatus, string $l2Status, string $fingerprint, string $algorithmVersion, ?int $level2EvaluationId = null): array
+    private function persistScheduledResult(array $shift, array $pairingResults, string $overallStatus, string $l2Status, string $fingerprint, string $algorithmVersion, ?int $level2EvaluationId = null, ?array $sourceEvidence = null): array
     {
         $scheduledShiftId=(int)$shift['id']; $workerId=(int)$shift['id_personal'];
         $stationId=(int)$shift['id_estacion']; $workDate=(string)$shift['fecha_jornada_local'];
@@ -371,7 +673,20 @@ class JourneyPairingService
         $nextRevision = (int)($revRes->fetch_assoc()['next_rev'] ?? 1);
 
         // Insert Header
-        if ($level2EvaluationId !== null) {
+        if ($sourceEvidence !== null) {
+            $sourceRef = (string)$sourceEvidence['source_completeness_ref'];
+            $sourceStatus = (string)$sourceEvidence['source_completeness_status'];
+            $sourceContract = (string)($sourceEvidence['evidence']['contract_version'] ?? 'REMOTE-SOURCE-P01/V1.0');
+            $timeAttribution = (string)$sourceEvidence['time_window_attribution'];
+            $applicableSources = (string)$sourceEvidence['applicable_sources_json'];
+            if ($level2EvaluationId !== null) {
+                $hStmt = $this->db->prepare('INSERT INTO op_rh_v2_pareos_jornada (id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,id_level2_window_evaluation,source_completeness_ref,source_completeness_status,source_completeness_contract_version,time_window_attribution,applicable_sources_json,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
+                $hStmt->bind_param('iiisissssisssss', $scheduledShiftId,$workerId,$stationId,$workDate,$nextRevision,$algorithmVersion,$l2Status,$overallStatus,$fingerprint,$level2EvaluationId,$sourceRef,$sourceStatus,$sourceContract,$timeAttribution,$applicableSources);
+            } else {
+                $hStmt = $this->db->prepare('INSERT INTO op_rh_v2_pareos_jornada (id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,source_completeness_ref,source_completeness_status,source_completeness_contract_version,time_window_attribution,applicable_sources_json,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
+                $hStmt->bind_param('iiisisssssssss', $scheduledShiftId,$workerId,$stationId,$workDate,$nextRevision,$algorithmVersion,$l2Status,$overallStatus,$fingerprint,$sourceRef,$sourceStatus,$sourceContract,$timeAttribution,$applicableSources);
+            }
+        } elseif ($level2EvaluationId !== null) {
             $hStmt = $this->db->prepare('INSERT INTO op_rh_v2_pareos_jornada (id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,id_level2_window_evaluation,creado_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())');
             $hStmt->bind_param('iiisissssi', $scheduledShiftId,$workerId,$stationId,$workDate,$nextRevision,$algorithmVersion,$l2Status,$overallStatus,$fingerprint,$level2EvaluationId);
         } else {

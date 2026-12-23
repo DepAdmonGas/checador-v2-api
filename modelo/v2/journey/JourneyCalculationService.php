@@ -37,17 +37,24 @@ class JourneyCalculationService {
      * @param int $pairingHeaderId Primary key ID of op_rh_v2_pareos_jornada revision.
      * @return array Persisted calculation result array.
      */
-    public function calculatePairingRevision(int $pairingHeaderId): array {
+    public function calculatePairingRevision(int $pairingHeaderId, bool $persist = true): array {
         if ($pairingHeaderId <= 0) {
             throw new InvalidArgumentException("pairingHeaderId must be a positive integer.");
         }
+        $sourceAwareExecution = $this->algorithmVersion === 'v2.4-p2.2';
+        if ($sourceAwareExecution && $persist && (PHP_SAPI !== 'cli'
+            || getenv('CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED') !== '1'
+            || getenv('CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED') !== '1'
+            || getenv('CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED') !== '1')) {
+            throw new RuntimeException('P2_SOURCE_AWARE_PERSISTENCE_DISABLED');
+        }
+        if (!$persist && PHP_SAPI !== 'cli') throw new RuntimeException('P2_PREVIEW_CLI_ONLY');
 
         // 1. Fetch explicit P1 Pairing Header
-        $stmtP1 = $this->db->prepare("SELECT 
-            id, id_jornada_programada, id_personal, id_estacion, fecha_jornada_local, revision_numero,
-            version_algoritmo, estado_completitud_l2, estado_pareo, fingerprint_ejecucion
-            FROM op_rh_v2_pareos_jornada
-            WHERE id = ?");
+        $p1Columns = $sourceAwareExecution
+            ? 'id,id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion,source_completeness_ref,source_completeness_status,source_completeness_contract_version,time_window_attribution'
+            : 'id,id_jornada_programada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo,estado_completitud_l2,estado_pareo,fingerprint_ejecucion';
+        $stmtP1 = $this->db->prepare("SELECT {$p1Columns} FROM op_rh_v2_pareos_jornada WHERE id = ?");
         $stmtP1->bind_param("i", $pairingHeaderId);
         $stmtP1->execute();
         $resP1 = $stmtP1->get_result();
@@ -56,6 +63,25 @@ class JourneyCalculationService {
 
         if (!$p1Header) {
             throw new RuntimeException("P1 pairing revision ID $pairingHeaderId not found.");
+        }
+
+        $sourceEvidence = null;
+        $sourceStatus = null;
+        if ($sourceAwareExecution) {
+            $sourceRef = (string)($p1Header['source_completeness_ref'] ?? '');
+            $sourceStatus = (string)($p1Header['source_completeness_status'] ?? '');
+            if ($sourceRef === '' || !in_array($sourceStatus, ['VERIFIED','INCOMPLETE','UNKNOWN'], true)) {
+                throw new RuntimeException('P2_SOURCE_EVIDENCE_REQUIRED');
+            }
+            require_once __DIR__ . '/RemoteSourceCompletenessService.php';
+            $sourceEvidence = \RemoteSourceCompletenessService::loadEvidence(
+                $this->db, $sourceRef, (int)$p1Header['id_personal'],
+                (int)$p1Header['id_estacion'], (string)$p1Header['fecha_jornada_local']
+            );
+            if ($sourceEvidence === null || ($sourceEvidence['source_completeness_status'] ?? null) !== $sourceStatus
+                || ($sourceEvidence['time_window_attribution'] ?? null) !== ($p1Header['time_window_attribution'] ?? null)) {
+                throw new RuntimeException('P2_SOURCE_EVIDENCE_INVALID');
+            }
         }
 
         $jornadaId = (int)$p1Header['id_jornada_programada'];
@@ -98,14 +124,36 @@ class JourneyCalculationService {
         }
         $stmtP1Segs->close();
 
-        // 4. Compute fingerprint and check existing idempotent execution
+        // 4. Resolve the immutable schedule segments by ordinal. BREAK details
+        // remain visible in P2, but only WORK segments contribute work metrics.
+        $payloadSegs = json_decode($shiftData['payload_segmentos_json'] ?? '[]', true) ?: [];
+        $payloadSegmentsByOrdinal = [];
+        $hasBreakSegment = false;
+        foreach ($payloadSegs as $index => $segment) {
+            if (!is_array($segment)) continue;
+            $ordinal = (int)($segment['ordinal'] ?? ($index + 1));
+            if ($ordinal < 1) continue;
+            $segment['tipo_segmento'] = strtoupper((string)($segment['tipo_segmento'] ?? $segment['tipo'] ?? 'WORK'));
+            $payloadSegmentsByOrdinal[$ordinal] = $segment;
+            if ($segment['tipo_segmento'] === 'BREAK') $hasBreakSegment = true;
+        }
+        // Version BREAK-containing calculations so an existing P2 for this
+        // immutable P1 cannot be reused after the calculation correction.
+        $calculationAlgorithmVersion = $this->algorithmVersion;
+        if ($hasBreakSegment && $calculationAlgorithmVersion === 'v2.4-p2') {
+            $calculationAlgorithmVersion = 'v2.4-p2.1';
+        }
+
+        // 5. Compute fingerprint and check existing idempotent execution
         $inputPayload = [
             'id_jornada_programada' => $jornadaId,
             'id_pareo_jornada'      => $pairingHeaderId,
             'p1_revision_numero'    => (int)$p1Header['revision_numero'],
             'p1_estado_pareo'       => $p1Header['estado_pareo'],
             'p1_fingerprint'        => $p1Header['fingerprint_ejecucion'],
-            'version_algoritmo'     => $this->algorithmVersion
+            'version_algoritmo'     => $calculationAlgorithmVersion,
+            'source_completeness_ref' => $sourceAwareExecution ? ($p1Header['source_completeness_ref'] ?? null) : null,
+            'source_completeness_status' => $sourceAwareExecution ? $sourceStatus : null
         ];
         $fingerprint = hash('sha256', json_encode($inputPayload));
 
@@ -116,12 +164,9 @@ class JourneyCalculationService {
         if ($rowFp = $resFp->fetch_assoc()) {
             $existingId = (int)$rowFp['id'];
             $stmtFp->close();
-            return $this->getCalculationResult($existingId);
+            return $this->getCalculationResult($existingId) + ['would_persist'=>false, 'idempotent_replay'=>true];
         }
         $stmtFp->close();
-
-        // 5. Parse ScheduledShift segments payload if present
-        $payloadSegs = json_decode($shiftData['payload_segmentos_json'] ?? '[]', true) ?: [];
 
         // 6. Determine P2 estado_calculo and calculate metrics
         $tipoJornada = $shiftData['tipo_jornada'];
@@ -135,7 +180,32 @@ class JourneyCalculationService {
 
         $positiveEvidence = $p1Completeness !== 'VERIFIED' && $p1Estado === 'EXACT_PAIR'
             && \JourneyV11OperationalContext::linkedPositiveEvidence($this->db, $pairingHeaderId);
-        if (($p1Completeness !== 'VERIFIED' && !$positiveEvidence) || $p1Estado === 'PENDING_SYNC_COMPLETION') {
+        if ($sourceAwareExecution) {
+            if ($sourceStatus === 'UNKNOWN') {
+                $estadoCalculo = 'PENDING_SYNC';
+            } elseif ($sourceStatus === 'INCOMPLETE') {
+                $estadoCalculo = 'DATA_INCOMPLETE';
+            } elseif ($p1Estado === 'PENDING_SYNC_COMPLETION') {
+                $estadoCalculo = 'PENDING_SYNC';
+            } elseif ($p1Estado === 'AMBIGUOUS_PAIRING') {
+                $estadoCalculo = 'AMBIGUOUS';
+            } elseif ($p1Estado === 'WORKPLACE_MISMATCH') {
+                $estadoCalculo = 'WORKPLACE_MISMATCH';
+            } elseif ($tipoJornada === 'DAY_OFF') {
+                $estadoCalculo = 'DAY_OFF_RECORDED';
+                $segundosProgramadosTotales = 0;
+            } elseif ($tipoJornada === 'UNSCHEDULED') {
+                $estadoCalculo = 'UNSCHEDULED_RECORDED';
+                $segundosProgramadosTotales = null;
+            } elseif ($tipoJornada === 'UNKNOWN') {
+                $estadoCalculo = 'UNKNOWN_SCHEDULE';
+                $segundosProgramadosTotales = null;
+            } elseif ($p1Estado === 'UNMATCHED_NO_PUNCHES') {
+                $estadoCalculo = 'UNMATCHED_NO_PUNCHES';
+            } elseif (in_array($p1Estado, ['PARTIAL_MISSING_IN', 'PARTIAL_MISSING_OUT'], true)) {
+                $estadoCalculo = 'PARTIAL_DATA';
+            }
+        } elseif (($p1Completeness !== 'VERIFIED' && !$positiveEvidence) || $p1Estado === 'PENDING_SYNC_COMPLETION') {
             $estadoCalculo = 'PENDING_SYNC';
         } elseif ($p1Estado === 'AMBIGUOUS_PAIRING') {
             $estadoCalculo = 'AMBIGUOUS';
@@ -170,9 +240,36 @@ class JourneyCalculationService {
                 $segP1Estado = $p1Seg['estado_segmento'];
 
                 // Scheduled bounds from payload if available
-                $schedSeg = $payloadSegs[$index] ?? null;
-                $segSchedStartUtc = $schedSeg['scheduled_start_utc'] ?? ($index === 0 ? $shiftData['scheduled_start_utc'] : null);
-                $segSchedEndUtc = $schedSeg['scheduled_end_utc'] ?? ($index === 0 ? $shiftData['scheduled_end_utc'] : null);
+                $schedSeg = $payloadSegmentsByOrdinal[$ordinal] ?? null;
+                $segTipo = strtoupper((string)($schedSeg['tipo_segmento'] ?? 'WORK'));
+
+                if ($segTipo === 'BREAK') {
+                    $breakStatus = 'CALCULATED';
+                    if (in_array($segP1Estado, ['PARTIAL_MISSING_IN', 'PARTIAL_MISSING_OUT'], true)) {
+                        $breakStatus = 'PARTIAL_DATA';
+                    } elseif ($segP1Estado === 'UNMATCHED_NO_PUNCHES') {
+                        $breakStatus = 'UNMATCHED_NO_PUNCHES';
+                    } elseif ($segP1Estado === 'EXACT_PAIR'
+                        && !empty($p1Seg['entry_utc']) && !empty($p1Seg['exit_utc'])
+                        && strtotime((string)$p1Seg['exit_utc']) < strtotime((string)$p1Seg['entry_utc'])) {
+                        $breakStatus = 'INVALID_INTERVAL';
+                    }
+                    $segmentResults[] = [
+                        'id_pareo_segmento' => (int)$p1Seg['id'],
+                        'ordinal_segmento'  => $ordinal,
+                        'tipo_segmento'     => 'BREAK',
+                        'estado_segmento'   => $breakStatus,
+                        'segundos_programados' => 0,
+                        'segundos_trabajados' => null,
+                        'delta_llegada_segundos' => null,
+                        'delta_salida_segundos' => null,
+                        'segundos_candidatos_fuera_horario' => 0
+                    ];
+                    continue;
+                }
+
+                $segSchedStartUtc = $schedSeg['scheduled_start_utc'] ?? ($ordinal === 1 ? $shiftData['scheduled_start_utc'] : null);
+                $segSchedEndUtc = $schedSeg['scheduled_end_utc'] ?? ($ordinal === 1 ? $shiftData['scheduled_end_utc'] : null);
 
                 $segSchedSeconds = null;
                 if ($segSchedStartUtc && $segSchedEndUtc) {
@@ -242,7 +339,7 @@ class JourneyCalculationService {
                 $segmentResults[] = [
                     'id_pareo_segmento' => (int)$p1Seg['id'],
                     'ordinal_segmento'  => $ordinal,
-                    'tipo_segmento'     => 'WORK',
+                    'tipo_segmento'     => $segTipo,
                     'estado_segmento'   => $segEstado,
                     'segundos_programados' => $segSchedSeconds,
                     'segundos_trabajados' => $segWorkedSeconds,
@@ -258,7 +355,7 @@ class JourneyCalculationService {
             $estadoCalculo = 'INVALID_INTERVAL';
             $segundosTrabajadosTotales = null;
         } elseif ($hasPartialSegment || in_array($p1Estado, ['PARTIAL_MISSING_IN', 'PARTIAL_MISSING_OUT'])) {
-            if (!in_array($estadoCalculo, ['PENDING_SYNC', 'AMBIGUOUS', 'WORKPLACE_MISMATCH'])) {
+            if (!in_array($estadoCalculo, ['PENDING_SYNC', 'AMBIGUOUS', 'WORKPLACE_MISMATCH', 'DATA_INCOMPLETE'])) {
                 $estadoCalculo = 'PARTIAL_DATA';
             }
             $segundosTrabajadosTotales = null;
@@ -270,6 +367,39 @@ class JourneyCalculationService {
                 $segundosProgramadosTotales = $sumScheduledSeconds;
             }
             $segundosTrabajadosTotales = $hasCalculableWork ? $sumWorkedSeconds : null;
+        }
+
+        $sourceFinality = null;
+        if ($sourceAwareExecution) {
+            if ($sourceStatus === 'INCOMPLETE') {
+                $sourceFinality = 'DATA_INCOMPLETE';
+            } elseif ($sourceStatus !== 'VERIFIED'
+                || ($p1Header['time_window_attribution'] ?? null) !== 'VERIFIED'
+                || in_array($p1Estado, ['AMBIGUOUS_PAIRING','WORKPLACE_MISMATCH','PENDING_SYNC_COMPLETION'], true)) {
+                $sourceFinality = 'REVIEW_REQUIRED';
+            } elseif ($p1Estado !== 'EXACT_PAIR' || $estadoCalculo !== 'CALCULATED'
+                || $hasInvalidInterval || $hasPartialSegment) {
+                // A source may be complete while the workday still lacks one
+                // or more punches. Keep that distinction visible in P2.
+                $sourceFinality = 'DATA_INCOMPLETE';
+            } else {
+                $sourceFinality = 'FINAL';
+            }
+            if ($sourceFinality !== 'FINAL') $segundosTrabajadosTotales = null;
+        }
+
+        if (!$persist) {
+            return [
+                'id'=>null, 'id_jornada_programada'=>$jornadaId, 'id_pareo_jornada'=>$pairingHeaderId,
+                'version_algoritmo_calculo'=>$calculationAlgorithmVersion, 'estado_calculo'=>$estadoCalculo,
+                'segundos_programados_totales'=>$segundosProgramadosTotales,
+                'segundos_trabajados_totales'=>$segundosTrabajadosTotales,
+                'segundos_candidatos_fuera_horario'=>$segundosFueraHorarioCandidatosTotales,
+                'source_completeness_ref'=>$sourceAwareExecution ? ($p1Header['source_completeness_ref'] ?? null) : null,
+                'source_completeness_status'=>$sourceStatus, 'estado_finalidad'=>$sourceFinality,
+                'segmentos'=>$segmentResults, 'fingerprint_ejecucion'=>$fingerprint,
+                'would_persist'=>true, 'idempotent_replay'=>false,
+            ];
         }
 
         // 7. Atomic persistence in database
@@ -289,25 +419,32 @@ class JourneyCalculationService {
             $stationId = (int)$p1Header['id_estacion'];
             $workDate  = $p1Header['fecha_jornada_local'];
 
-            $stmtInsHeader = $this->db->prepare("INSERT INTO op_rh_v2_calculos_jornada 
-                (id_jornada_programada, id_pareo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo_calculo, estado_calculo, segundos_programados_totales, segundos_trabajados_totales, segundos_candidatos_fuera_horario, fingerprint_ejecucion, creado_at_utc)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())");
-
-            $stmtInsHeader->bind_param(
-                "iiiisisssiis",
-                $jornadaId,
-                $pairingHeaderId,
-                $workerId,
-                $stationId,
-                $workDate,
-                $nextRev,
-                $this->algorithmVersion,
-                $estadoCalculo,
-                $segundosProgramadosTotales,
-                $segundosTrabajadosTotales,
-                $segundosFueraHorarioCandidatosTotales,
-                $fingerprint
-            );
+            if ($sourceAwareExecution) {
+                $sourceRef = (string)$p1Header['source_completeness_ref'];
+                $sourceContract = (string)($p1Header['source_completeness_contract_version'] ?? \RemoteSourceCompletenessService::VERSION);
+                $timeAttribution = (string)$p1Header['time_window_attribution'];
+                $stmtInsHeader = $this->db->prepare("INSERT INTO op_rh_v2_calculos_jornada
+                    (id_jornada_programada,id_pareo_jornada,id_personal,id_estacion,fecha_jornada_local,revision_numero,version_algoritmo_calculo,estado_calculo,segundos_programados_totales,segundos_trabajados_totales,segundos_candidatos_fuera_horario,fingerprint_ejecucion,source_completeness_ref,source_completeness_status,source_completeness_contract_version,time_window_attribution,estado_finalidad,creado_at_utc)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP())");
+                if (!$stmtInsHeader) throw new RuntimeException('P2_SOURCE_PERSISTENCE_FAILED');
+                $stmtInsHeader->bind_param(
+                    'iiiisissiiissssss',
+                    $jornadaId,$pairingHeaderId,$workerId,$stationId,$workDate,$nextRev,
+                    $calculationAlgorithmVersion,$estadoCalculo,$segundosProgramadosTotales,
+                    $segundosTrabajadosTotales,$segundosFueraHorarioCandidatosTotales,$fingerprint,
+                    $sourceRef,$sourceStatus,$sourceContract,$timeAttribution,$sourceFinality
+                );
+            } else {
+                $stmtInsHeader = $this->db->prepare("INSERT INTO op_rh_v2_calculos_jornada
+                    (id_jornada_programada, id_pareo_jornada, id_personal, id_estacion, fecha_jornada_local, revision_numero, version_algoritmo_calculo, estado_calculo, segundos_programados_totales, segundos_trabajados_totales, segundos_candidatos_fuera_horario, fingerprint_ejecucion, creado_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())");
+                $stmtInsHeader->bind_param(
+                    'iiiisissiiis',
+                    $jornadaId,$pairingHeaderId,$workerId,$stationId,$workDate,$nextRev,
+                    $calculationAlgorithmVersion,$estadoCalculo,$segundosProgramadosTotales,
+                    $segundosTrabajadosTotales,$segundosFueraHorarioCandidatosTotales,$fingerprint
+                );
+            }
             $stmtInsHeader->execute();
             $calculoHeaderId = (int)$stmtInsHeader->insert_id;
             $stmtInsHeader->close();

@@ -377,6 +377,7 @@ $assert($cutPost['status'] === 410 && ($cutPost['json']['error']['code'] ?? '') 
     'coordinated API writer cut returns HTTP 410 before an M11 POST can create a policy version');
 require __DIR__ . '/v2_b02_late_exit_http_integration_tests.php';
 require __DIR__ . '/v2_prompt05_http_acceptance_tests.php';
+require __DIR__ . '/v2_journey_v12_persistence_integration.php';
 $db->close();
 
 echo 'T11_ASSERTIONS=' . $assertions . PHP_EOL;

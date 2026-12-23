@@ -302,7 +302,7 @@ function create_punch(mysqli $db, int $workerId, int $stationId, string $occurre
     $deviceId = (int)$GLOBALS['calculationDeviceId'];
     $physicalStationId = (int)$GLOBALS['calculationPhysicalStationId'];
     $uuid = 'PUNCH_CALC_' . uniqid();
-    $stmt = $db->prepare('INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, id_personal_resuelto, referencia_externa_personal, source_timestamp_raw, ocurrido_at_utc, recibido_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())');
+    $stmt = $db->prepare("INSERT INTO op_rh_v2_marcaciones_crudas (event_uuid, id_dispositivo, id_estacion_resuelta, id_personal_resuelto, referencia_externa_personal, source_timestamp_raw, source_timezone_reported, effective_timezone, timezone_fallback_applied, ocurrido_at_utc, recibido_at_utc) VALUES (?, ?, ?, ?, ?, ?, 'UTC', 'UTC', 0, ?, UTC_TIMESTAMP())");
     $externalWorkerReference = (string)$GLOBALS['calculationWorkerNumber'];
     $stmt->bind_param("siiisss", $uuid, $deviceId, $physicalStationId, $workerId, $externalWorkerReference, $occurredUtc, $occurredUtc);
     $stmt->execute();

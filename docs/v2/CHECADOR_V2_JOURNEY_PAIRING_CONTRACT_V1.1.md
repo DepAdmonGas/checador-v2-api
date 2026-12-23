@@ -25,3 +25,15 @@ La identidad de evaluación V1.1 incorpora algoritmo, política versionada y par
 ## Parámetros de política ratificados — 26/11/2026
 
 El propietario aprueba `early_entry_allowed_minutes` de 0 a 10, `duplicate_punch_window_minutes` de 1 a 10 y `exit_priority_window_minutes` de 30 a 120 minutos, exclusivamente enteros. Cero entrada anticipada comienza en el inicio programado. Los tres valores deben existir conjuntamente; una política incompleta o fuera de rango no activa V1.1 ni permite degradación silenciosa a V1.0. Una versión histórica con los tres valores NULL no contiene política V1.1. La política se resuelve por localidad canónica y fecha lógica de jornada; una versión futura no se aplica retroactivamente.
+
+## Reconciliación de implementación — 2026-12-22
+
+La frase inicial «implementación y validación pendientes» describe el estado anterior a la integración de V1.1. Desde el commit `adc714a` (2026-11-27), existe implementación local de reglas V1.1 en `JourneyPairingService`, `JourneyV11EvaluationPlan` y `JourneyV11OperationalContext`.
+
+- **Clasificación:** `v2.5-p1-v11`, seleccionada cuando hay política M11 efectiva y sus tres parámetros J1 son válidos.
+- **CLI:** la evaluación y persistencia están implementadas detrás de `CHECADOR_J1_V11_PERSISTENCE_ENABLED=1`, `CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED=1` y los gates adicionales del batch/configuración. No hay activación automática local. Validación ejecutada: suite V1.1 de clasificación (28/28), plan (26/26) e integración batch V1.1 dentro del arnés HTTP/MariaDB 10.11.19 aislado (108 aserciones del harness, 0 fallos; el readback identificó algoritmo `v2.5-p1-v11`).
+- **HTTP:** la selección de política V1.1 y el preflight existen, pero `v11PersistenceEnabled()` exige `PHP_SAPI === 'cli'`. La ruta HTTP no persiste V1.1 y falla cerrada ante una política V1.1; no se declara soporte operativo HTTP para esta versión.
+- **Persistencia:** los encabezados guardan `v2.5-p1-v11` y las revisiones son append-only mediante el esquema P1 existente.
+- **Límites:** la evidencia Level 2 y positiva continúa siendo la existente para dispositivos físicos. Un RAW remoto con completitud `UNKNOWN` no queda cerrado por este contrato. V1.1 no aporta la semántica de frontera compartida WORK/BREAK/WORK; esa extensión corresponde a V1.2.
+
+Esta reconciliación describe la implementación comprobada y no altera las reglas normativas de V1.1, habilita HTTP, cambia el cierre Level 2 ni declara despliegue.

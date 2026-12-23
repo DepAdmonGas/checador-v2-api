@@ -30,6 +30,9 @@ class DeviceAccessAuditV2Controller
     public function handlePostAccessAudit(): void
     {
         header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('Expires: 0');
 
         // 1. Extraer credenciales de dispositivo desde headers HTTP
         $deviceIdHeader = $_SERVER['HTTP_X_DEVICE_ID'] ?? '';

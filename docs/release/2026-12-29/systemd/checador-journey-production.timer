@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic Checador V2 production journey reconciliation
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=1min
+Persistent=true
+Unit=checador-journey-production.service
+
+[Install]
+WantedBy=timers.target

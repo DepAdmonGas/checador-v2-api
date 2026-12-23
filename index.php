@@ -351,6 +351,19 @@ if ($is_valid_route) {
         } else {
             include_once $ruta_elegida;
         }
+    } else if ($partes_ruta[1] == 'api' && $partes_ruta[2] == 'v2' && $partes_ruta[3] === 'portal-capture') {
+        $capturePath = array_slice($partes_ruta, 4);
+        $validCapturePath = $capturePath === ['operations']
+            || (count($capturePath) === 3 && $capturePath[0] === 'operations'
+                && preg_match('/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/iD', (string) $capturePath[1]) === 1
+                && in_array($capturePath[2], ['challenge', 'confirm', 'result'], true));
+        if (!$validCapturePath) {
+            http_response_code(404); header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store');
+            echo json_encode(['code'=>'NOT_FOUND']); exit;
+        }
+        include_once 'modelo/v2/PortalCaptureV2Controller.php';
+        (new PortalCaptureV2Controller())->handle($partes_ruta, (string) $server_method);
+        exit;
     } else if (count($partes_ruta) == 4 && $partes_ruta[1] == 'api' && $partes_ruta[2] == 'v2' && $partes_ruta[3] == 'punch-events') {
         if ($server_method == 'POST') {
             include_once "modelo/v2/IngestaPunchV2Controller.php";
@@ -1077,6 +1090,10 @@ if ($is_valid_route) {
         header('Allow: GET, POST');
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode(["status" => "error", "error" => ["code" => "METHOD_NOT_ALLOWED", "message" => "Método o ruta no permitidos."]], JSON_UNESCAPED_UNICODE);
+        exit;
+    } else if ($partes_ruta[1] == 'api' && $partes_ruta[2] == 'v2' && $partes_ruta[3] == 'attendance-source-policies') {
+        include_once "modelo/v2/RemoteSourcePolicyV2Controller.php";
+        (new RemoteSourcePolicyV2Controller())->handle($server_method);
         exit;
     } else {
         include_once $ruta_elegida;

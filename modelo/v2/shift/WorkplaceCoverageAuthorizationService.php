@@ -73,7 +73,7 @@ final class WorkplaceCoverageAuthorizationService
         ?int $coverageWorkplaceId
     ): array {
         $requestedService = $serviceIdentity['service_id'] ?? null;
-        $serviceId = in_array($requestedService, [self::JOURNEY_LOCAL_SERVICE_ID, 'journey-preprod'], true)
+        $serviceId = in_array($requestedService, [self::JOURNEY_LOCAL_SERVICE_ID, 'journey-preprod', 'journey-production'], true)
             ? $requestedService : 'UNKNOWN_SERVICE';
         $home = $homeWorkplaceId ?? 0;
         $coverage = $coverageWorkplaceId ?? 0;
@@ -94,6 +94,13 @@ final class WorkplaceCoverageAuthorizationService
                 $result = $db->query('SELECT DATABASE() AS db, CURRENT_USER() AS account, @@hostname AS hostname, @@socket AS socket, @@datadir AS datadir, @@server_id AS server_id, @@port AS port');
                 $identity = $result ? $result->fetch_assoc() : null;
                 if (!is_array($identity) || !JourneyEnvironmentProfile::preprodIdentityMatches($db->host_info, $identity)) return self::serviceDenied($serviceId, $capability, $home, $coverage, 'SERVICE_IDENTITY_DENIED');
+            } elseif($serviceId==='journey-production') {
+                $expected=$serviceIdentity['production_expected_identity']??null;
+                if(($serviceIdentity['production_verified']??false)!==true||!is_array($expected))return self::serviceDenied($serviceId,$capability,$home,$coverage,'SERVICE_IDENTITY_DENIED');
+                require_once __DIR__.'/../../../scripts/JourneyEnvironmentProfile.php';
+                $result=$db->query('SELECT DATABASE() AS db,CURRENT_USER() AS account,@@hostname AS hostname,@@socket AS socket,@@datadir AS datadir,@@server_id AS server_id,@@port AS port');
+                $identity=$result?$result->fetch_assoc():null;
+                if(!is_array($identity)||!JourneyEnvironmentProfile::productionIdentityMatches($db->host_info,$identity,$expected))return self::serviceDenied($serviceId,$capability,$home,$coverage,'SERVICE_IDENTITY_DENIED');
             } else {
                 $result = $db->query('SELECT DATABASE() AS db');
                 $identity = $result ? $result->fetch_assoc() : null;
@@ -152,7 +159,7 @@ final class WorkplaceCoverageAuthorizationService
     /** Fixed development identity mapping; never interpreted in the USER namespace. */
     public static function servicePrincipalId(string $serviceId): int
     {
-        if (!in_array($serviceId, [self::JOURNEY_LOCAL_SERVICE_ID, 'journey-preprod'], true)) throw new InvalidArgumentException('UNKNOWN_SERVICE_PRINCIPAL');
+        if (!in_array($serviceId, [self::JOURNEY_LOCAL_SERVICE_ID, 'journey-preprod', 'journey-production'], true)) throw new InvalidArgumentException('UNKNOWN_SERVICE_PRINCIPAL');
         return self::JOURNEY_LOCAL_PRINCIPAL_ID;
     }
 
