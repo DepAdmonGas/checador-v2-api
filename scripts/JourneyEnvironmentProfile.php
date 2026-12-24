@@ -48,9 +48,15 @@ final class JourneyEnvironmentProfile
             && ($config['principal_type']??null)==='SERVICE'
             && ($config['principal_id']??null)===1
             && is_int($config['system_uid']??null)&&$config['system_uid']>0&&$uid===$config['system_uid']
-            && is_string($config['database']??null)&&preg_match('/\\A[A-Za-z0-9_]{1,64}\\z/D',$config['database'])===1
+            && self::productionDatabaseAllowed($config['database']??null)
             && is_string($account)&&preg_match('/\\A[A-Za-z0-9_.-]{1,64}@localhost\\z/D',$account)===1
             && is_string($config['socket']??null)&&str_starts_with($config['socket'],'/');
+    }
+
+    /** Production Journey is pinned to the explicitly approved Plesk database. */
+    public static function productionDatabaseAllowed(mixed $database): bool
+    {
+        return $database === 'admongas_portal';
     }
 
     /** Domain-separated identity key for a future approved PREPROD checkpoint. */
@@ -161,7 +167,7 @@ final class JourneyEnvironmentProfile
         foreach(['database','account','hostname','socket','datadir','server_id','port'] as $key) {
             if(!isset($expected[$key])||(!is_string($expected[$key])&&!is_int($expected[$key]))||trim((string)$expected[$key])==='')throw new RuntimeException('PRODUCTION_DATABASE_PROFILE_INCOMPLETE');
         }
-        if(!is_string($expected['database'])||preg_match('/\\A[A-Za-z0-9_]{1,64}\\z/D',$expected['database'])!==1
+        if(!self::productionDatabaseAllowed($expected['database'])
             ||!is_string($expected['account'])||preg_match('/\\A[A-Za-z0-9_.-]{1,64}@localhost\\z/D',$expected['account'])!==1
             ||!is_string($expected['socket'])||!str_starts_with($expected['socket'],'/')
             ||!is_string($expected['datadir'])||!str_starts_with($expected['datadir'],'/')

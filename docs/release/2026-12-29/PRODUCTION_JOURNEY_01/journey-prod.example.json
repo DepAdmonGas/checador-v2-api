@@ -1,0 +1,18 @@
+{
+  "environment": "production",
+  "service_id": "journey-production",
+  "principal_type": "SERVICE",
+  "principal_id": 1,
+  "system_uid": null,
+  "stations": [],
+  "database": "admongas_portal",
+  "sql_account": "checador_journey_prod@localhost",
+  "socket": "/run/mysqld/mysqld.sock",
+  "batch_from_local_date": null,
+  "automatic_lateness_from_local_date": null,
+  "checkpoint_directory": "/var/lib/checador/journey-prod",
+  "execution_enabled": false,
+  "batch_execution_enabled": false,
+  "remote_source_execution_enabled": false,
+  "remote_source_batch_execution_enabled": false
+}

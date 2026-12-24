@@ -9,7 +9,7 @@
   "batch_write_authorized": false,
   "host_identity": "<64-character-sha256-from-read-only-host-identity>",
   "database_identity": {
-    "database": "<verified-database-name>",
+    "database": "admongas_portal",
     "account": "<verified-sql-account-at-localhost>",
     "hostname": "<verified-mariadb-hostname>",
     "socket": "<verified-unix-socket-path>",

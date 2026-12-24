@@ -5,7 +5,7 @@
   "principal_id": 1,
   "system_uid": null,
   "stations": [],
-  "database": "<fill-from-approved-read-only-target-identity>",
+  "database": "admongas_portal",
   "sql_account": "<fill-from-approved-read-only-target-identity>",
   "socket": "<fill-from-approved-read-only-target-identity>",
   "batch_from_local_date": null,

@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+
+exec /opt/plesk/php/8.4/bin/php \
+  /var/www/vhosts/admongas.com.mx/api.admongas.com.mx/scripts/journey_processor.php \
+  --batch-execute \
+  --config=/etc/checador/journey-prod.json

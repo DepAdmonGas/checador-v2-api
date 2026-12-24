@@ -112,22 +112,22 @@ try {
     $check($code===2 && ($detail['domain_code']??null)==='DATABASE_SCOPE_DENIED', 'remote-source batch local mode progresses only to the database identity boundary');
     $production=array_replace($base,[
         'environment'=>'production','service_id'=>'journey-production','principal_type'=>'SERVICE','principal_id'=>1,
-        'database'=>'synthetic_production_schema','sql_account'=>'synthetic_journey@localhost','socket'=>'/run/mysqld/mysqld.sock',
+        'database'=>'admongas_portal','sql_account'=>'synthetic_journey@localhost','socket'=>'/run/mysqld/mysqld.sock',
         'execution_enabled'=>true,'batch_execution_enabled'=>true,'remote_source_execution_enabled'=>true,
         'remote_source_batch_execution_enabled'=>true,'batch_from_local_date'=>'2026-12-01',
     ]);
     $invalidProduction=array_replace($production,['sql_account'=>'root@%']);
-    [$code,$out,$err]=$run($invalidProduction,['--batch-dry-run'],['APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema']);
+    [$code,$out,$err]=$run($invalidProduction,['--batch-dry-run'],['APP_ENV'=>'production','DB_NAME'=>'admongas_portal']);
     $detail=$diagnostic($err);
     $check($code===2 && ($detail['domain_code']??null)==='SERVICE_SCOPE_DENIED','production profile rejects an invalid SQL principal before connection');
     [$code,$out,$err]=$run($production,['--batch-execute'],[
-        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'APP_ENV'=>'production','DB_NAME'=>'admongas_portal','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
         'CHECADOR_J1_V11_PERSISTENCE_ENABLED'=>'1','CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED'=>'1',
     ]);
     $detail=$diagnostic($err);
     $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_BATCH_EXECUTION_DISABLED','production batch write remains behind its environment-specific gate (observed '.json_encode($detail).')');
     [$code,$out,$err]=$run($production,['--remote-source','--batch-execute'],[
-        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'APP_ENV'=>'production','DB_NAME'=>'admongas_portal','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
         'CHECADOR_J1_V12_PERSISTENCE_ENABLED'=>'1','CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED'=>'1',
         'CHECADOR_JOURNEY_BATCH_EXECUTION_ENABLED'=>'1','CHECADOR_REMOTE_SOURCE_BATCH_EXECUTION_ENABLED'=>'1',
         'CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED'=>'1','CHECADOR_JOURNEY_BATCH_PRODUCTION_EXECUTION_ENABLED'=>'1',
@@ -135,13 +135,13 @@ try {
     $detail=$diagnostic($err);
     $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_REMOTE_SOURCE_BATCH_DISABLED','production remote-source batch has a separate environment gate (observed '.json_encode($detail).')');
     [$code,$out,$err]=$run($production,['--execute','--station=1','--worker=1','--date=2026-12-22'],[
-        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'APP_ENV'=>'production','DB_NAME'=>'admongas_portal','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
         'CHECADOR_J1_V11_PERSISTENCE_ENABLED'=>'1',
     ]);
     $detail=$diagnostic($err);
     $check($code===2 && ($detail['domain_code']??null)==='PRODUCTION_EXECUTION_DISABLED','production single-run writes remain behind their environment-specific gate (observed '.json_encode($detail).')');
     [$code,$out,$err]=$run($production,['--remote-source','--execute','--station=1','--worker=1','--date=2026-12-22'],[
-        'APP_ENV'=>'production','DB_NAME'=>'synthetic_production_schema','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
+        'APP_ENV'=>'production','DB_NAME'=>'admongas_portal','CHECADOR_JOURNEY_CLI_EXECUTION_ENABLED'=>'1',
         'CHECADOR_REMOTE_SOURCE_EVIDENCE_ENABLED'=>'1','CHECADOR_J1_V12_PERSISTENCE_ENABLED'=>'1',
         'CHECADOR_J2_SOURCE_AWARE_PERSISTENCE_ENABLED'=>'1','CHECADOR_JOURNEY_PRODUCTION_EXECUTION_ENABLED'=>'1',
         'CHECADOR_REMOTE_SOURCE_PRODUCTION_EXECUTION_ENABLED'=>'1',

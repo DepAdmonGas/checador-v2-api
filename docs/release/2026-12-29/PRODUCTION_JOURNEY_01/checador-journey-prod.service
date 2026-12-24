@@ -1,0 +1,23 @@
+[Unit]
+Description=Checador V2 production Journey batch
+After=mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=oneshot
+User=checador-journey-prod
+Group=checador-journey-prod
+WorkingDirectory=/var/www/vhosts/admongas.com.mx/api.admongas.com.mx
+EnvironmentFile=/etc/checador/journey-prod.env
+ExecStart=/usr/local/libexec/checador-journey-prod
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadOnlyPaths=/var/www/vhosts/admongas.com.mx/api.admongas.com.mx
+ReadWritePaths=/var/lib/checador/journey-prod
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=10min
+StandardOutput=journal
+StandardError=journal
