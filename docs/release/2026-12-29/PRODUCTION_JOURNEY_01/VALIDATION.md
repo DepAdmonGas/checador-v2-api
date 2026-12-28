@@ -24,8 +24,8 @@
 | 10 | Batch sintético con autorización de test | PASS: F02/M06/M11 aislado; no valida autorización de producción real |
 | 11 | Checkpoints independientes | PASS: claves de scope/mode y lock flock multiproceso local |
 | 12 | Independencia PREPROD/production | PASS: dos schemas con los nombres canónicos, cada uno 66 tablas y sentinel independiente |
-| 13 | Concurrencia SQL incompatible | PARCIAL/FAIL: la exclusión se observó antes de reanudar A: T14a rechazó el segundo checkpoint y mantuvo cero filas; T14b rechazó el segundo worker con `JOURNEY_EXECUTION_LOCK` y mantuvo cero filas. Luego A falló: T14a expuso `BATCH_LEVEL2_DECISION_NOT_PERSISTED`; T14b devolvió `A_EXECUTION_FAILED` sin el diagnóstico interno. Reintento/readback integral no quedó validado; no se cambió el algoritmo |
-| 14 | Recuperación/interrupción | PASS parcial: reanudación/replay del checkpoint unitario y ciclos DAY_OFF de F02; T12/T13 SQL no se volvió a ejecutar |
+| 13 | Concurrencia SQL incompatible | PASS: T14a rechazó el segundo checkpoint y mantuvo cero filas hasta reanudar A; luego A persistió Level 2/J1/J2. T14b rechazó B con `JOURNEY_EXECUTION_LOCK`, A persistió, el siguiente ciclo reusó la misma evaluación y quedaron exactamente 1 shift/1 J1/1 J2/1 Level 2; lock libre |
+| 14 | Recuperación/interrupción | PASS: T11 mató la conexión después del commit de Level 2, conservó una sola evaluación, liberó el lock y el siguiente ciclo persistió J1/J2 una vez; replay posterior fue idempotente. T12/T13 recuperó tras conexión cortada y mantuvo history/readback estable |
 | 15 | Idempotencia | PASS: P02/M06 replay, F02 repetición y checkpoint replay unitario |
 | 16 | Jornada completa | PASS: F02/M11 y batch sintético, J1/J2/evaluación administrativa |
 | 17 | Jornada incompleta | PASS: bloqueos pendientes, DAY_OFF/J1/J2 incompleto y no escritura retroactiva |
@@ -35,6 +35,10 @@
 | 21 | M06 y M11 | PASS: runner F02/M06 34 PASS; runner P02 de M06 y 66 tablas PASS |
 | 22 | Sin secretos en logs | PASS: diagnóstico CLI excluye mensaje/SQL; comandos sólo usan fixtures sintéticos |
 | 23 | Guardas PREPROD preservadas | PASS: profile, exact DB, account/socket e identidad PREPROD conservados |
-| 24 | Integridad y espera normal | PASS parcial: future-window/bloqueo tipado en unit/F02; T12/T13 SQL no se volvió a ejecutar |
+| 24 | Integridad y espera normal | PASS: `v2_journey_batch_future_window_mariadb_tests.php` valida espera sin escrituras, ejecución al cerrar ventana y replay idempotente; T12/T13 conserva el blocker de persistencia interrumpida |
+
+## Causa y ajuste de T14
+
+T14a/T14b y T11 construían evidencia de una ventana cerrada del día anterior, pero llamaban a `registrarGeneracion()`, que registra la generación con la hora actual. Level 2 correctamente no atribuyó esa generación hacia atrás y devolvió `DISPOSITIVOS_RELEVANTES_DESCONOCIDOS`; por eso no existía una decisión persistida y el guard devolvía `BATCH_LEVEL2_DECISION_NOT_PERSISTED`. El arreglo fue exclusivo de fixtures: las filas sintéticas de generación/estación preceden la ventana evaluada. No se cambió el runtime, algoritmo ni migración.
 
 Los únicos servicios/base empleados fueron contenedores MariaDB 10.11.19 rootless, red deshabilitada y fixtures sintéticos. No se conectó a Plesk, Portal3 ni bases reales.
