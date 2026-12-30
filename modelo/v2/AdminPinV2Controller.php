@@ -123,9 +123,10 @@ class AdminPinV2Controller
                             $this->exec($db,"UPDATE op_rh_v2_admin_session SET state='EXPIRED', ended_at_utc=UTC_TIMESTAMP(6) WHERE id=? AND state='ACTIVE'",'i',[(int)$active['id']]);
                         }
                         $sessionSecret=bin2hex(random_bytes(32)); $sessionHash=hash('sha256',$sessionSecret); $sessionUuid=AdminPinV2Policy::uuidV4();
-                        $expires=self::plusSeconds($now,AdminPinV2Policy::SESSION_TTL_SECONDS);
+                        $sessionCreated=$this->now($db);
+                        $expires=self::plusSeconds($sessionCreated,AdminPinV2Policy::SESSION_TTL_SECONDS);
                         $this->exec($db,"UPDATE op_rh_v2_admin_pin SET state='CONSUMED', consumed_at_utc=UTC_TIMESTAMP(6) WHERE id=? AND state='PENDING'",'i',[$pinId]);
-                        $this->exec($db,"INSERT INTO op_rh_v2_admin_session (session_uuid,pin_id,device_id,credential_id,station_id,locality_id,actor_user_id,session_hash,state,created_at_utc,expires_at_utc,last_activity_at_utc,ended_at_utc) VALUES (?,?,?,?,?,?,?,?,'ACTIVE',UTC_TIMESTAMP(6),?,UTC_TIMESTAMP(6),NULL)",'siiiiiiss',[$sessionUuid,$pinId,$deviceId,$credentialId,$stationId,(int)$row['locality_id'],(int)$row['actor_user_id'],$sessionHash,$expires]);
+                        $this->exec($db,"INSERT INTO op_rh_v2_admin_session (session_uuid,pin_id,device_id,credential_id,station_id,locality_id,actor_user_id,session_hash,state,created_at_utc,expires_at_utc,last_activity_at_utc,ended_at_utc) VALUES (?,?,?,?,?,?,?,?,'ACTIVE',?,?,?,NULL)",'siiiiiissss',[$sessionUuid,$pinId,$deviceId,$credentialId,$stationId,(int)$row['locality_id'],(int)$row['actor_user_id'],$sessionHash,$sessionCreated,$expires,$sessionCreated]);
                         $this->audit($db,(int)$row['actor_user_id'],(int)$row['locality_id'],'ADMIN_SESSION',$this->insertId($db),'REDEEM');
                         $db->commit();
                         return ['session_id'=>$sessionUuid,'session_secret'=>$sessionSecret,'expires_at_utc'=>$expires,'idle_timeout_seconds'=>AdminPinV2Policy::SESSION_IDLE_SECONDS];
